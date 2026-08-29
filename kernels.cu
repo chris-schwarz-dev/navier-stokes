@@ -1,0 +1,452 @@
+__global__ void advect_skalar(float2* u, float* dye_old, float* dye_new, char* boundary,  float dt, float dx, size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+
+    if (x >= width || y >= height)
+        return;
+
+    size_t pitch_f = pitch_skalar / sizeof(float);    
+    size_t pitch_v = pitch_vector / sizeof(float2);    
+    size_t pitch_b = pitch_boundary / sizeof(char);
+
+    if (boundary[y * pitch_b + x]) {
+        dye_new[y * pitch_f + x] = dye_old[y * pitch_f + x];
+        return;
+    }
+
+    float2 vel = u[y * pitch_v + x];
+    float xt = x - vel.x * dt;
+    float yt = y - vel.y * dt;
+
+    xt = fminf(fmaxf(xt, 0.0f), width - 1.001f);
+    yt = fminf(fmaxf(yt, 0.0f), height - 1.001f);
+
+    int x0 = (int)xt;
+    int y0 = (int)yt;
+    int x1 = x0 + 1;
+    int y1 = y0 + 1;
+
+    float sx = xt - x0;
+    float sy = yt - y0;
+
+    float Q11 = dye_old[y0 * pitch_f + x0];
+    float Q21 = dye_old[y0 * pitch_f + x1];
+    float Q12 = dye_old[y1 * pitch_f + x0];
+    float Q22 = dye_old[y1 * pitch_f + x1];
+
+    float interp =
+        (1 - sx) * (1 - sy) * Q11 +
+        sx       * (1 - sy) * Q21 +
+        (1 - sx) * sy       * Q12 +
+        sx       * sy       * Q22;
+
+    dye_new[y * pitch_f + x] = interp;
+}
+
+
+
+__global__ void advect_velocity(float2* u_old, float2* u_new, char* boundary, float dt, float dx, size_t pitch_vector, size_t pitch_boundary, int width, int height){
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+
+    if (x >= width || y >= height)
+        return;
+
+    size_t pitch_v = pitch_vector / sizeof(float2);
+
+
+    if (!*((char*)((char*)boundary + y * pitch_boundary) + x)) {
+        float2 vel = u_old[y * pitch_v + x];
+
+        
+        float xt = x - vel.x * dt;
+        float yt = y - vel.y * dt;
+
+        
+        int x1 = max(0, min(width  - 2, (int)floorf(xt)));
+        int y1 = max(0, min(height - 2, (int)floorf(yt)));
+        int x2 = x1 + 1;
+        int y2 = y1 + 1;
+
+        float tx = xt - x1;
+        float ty = yt - y1;
+
+        
+        float2 Q11 = u_old[y1 * pitch_v + x1];
+        float2 Q21 = u_old[y1 * pitch_v + x2];
+        float2 Q12 = u_old[y2 * pitch_v + x1];
+        float2 Q22 = u_old[y2 * pitch_v + x2];
+
+        float2 interp;
+        interp.x = (1 - tx) * (1 - ty) * Q11.x +
+                   tx       * (1 - ty) * Q21.x +
+                   (1 - tx) * ty       * Q12.x +
+                   tx       * ty       * Q22.x;
+
+        interp.y = (1 - tx) * (1 - ty) * Q11.y +
+                   tx       * (1 - ty) * Q21.y +
+                   (1 - tx) * ty       * Q12.y +
+                   tx       * ty       * Q22.y;
+
+        u_new[y * pitch_v + x] = interp;
+    }
+}
+
+
+
+
+
+__global__ void calc_gradient(float*  __restrict__ const p, float2* result, char* boundary, float dx, size_t pitch_scalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+    if (x >= width || y >= height)
+        return;
+
+    size_t pitch_s = pitch_scalar / sizeof(float);  
+    size_t pitch_v = pitch_vector / sizeof(float2);  
+    
+    
+    
+    if (*((char*)((char*)boundary + y * pitch_boundary) + x)) {
+        result[y * pitch_v + x] = make_float2(0.0f, 0.0f);
+    } 
+    else {
+        int xp0 = max(x - 1, 0);
+        int yp0 = max(y -1, 0);
+        int xp1 = min(x + 1, width - 1);
+        int yp1 = min(y + 1, height - 1);
+
+        float gx = (p[y * pitch_s + xp1] - p[y * pitch_s + xp0]) / 2/dx;
+        float gy = (p[yp1 * pitch_s + x] - p[yp0 * pitch_s + x]) / 2/dx;
+
+        result[y * pitch_v + x] = make_float2(gx, gy);
+    }
+}
+
+
+__global__ void calc_divergence(float2* u, float* result, char* boundary, float dx, size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+
+    if (x <= 0 || x >= width - 1 || y <= 0 || y >= height - 1)
+        return;
+    
+    size_t pitch_v = pitch_vector / sizeof(float2); 
+    size_t pitch_s = pitch_skalar / sizeof(float);  
+
+    if (*((char*)((char*)boundary + y * pitch_boundary) + x)){
+        result[y * pitch_s + x] = 0.0f;
+    }
+    else{
+    float2 uL = u[y * pitch_v + (x - 1)];
+    float2 uR = u[y * pitch_v + (x + 1)];
+    float2 uB = u[(y - 1) * pitch_v + x];
+    float2 uT = u[(y + 1) * pitch_v + x];
+
+    float div = (uR.x - uL.x + uT.y - uB.y) / (2.0f * dx);
+
+    result[y * pitch_s + x] = div;
+    }
+}
+
+
+
+__global__ void compute_sum(float* dye, float* d_sum, size_t pitch, int width, int height) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x < width && y < height) {
+        float* row = (float*)((char*)dye + y * pitch);
+        float val = row[x];
+        atomicAdd(d_sum, val);
+    }
+}
+
+
+
+    
+__global__ void simple_bouyancy(float* temp, float2* force, float dt, float sig, float* t_avg, size_t pitch_skalar,  size_t pitch_vector, int width, int height){
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+    if (x < width && y < height) {
+        float T = *((float*)((char*)temp + y * pitch_skalar)+x);
+        *((float2*)((char*)force + y * pitch_vector)+x)=make_float2(0, sig*(T-(*t_avg/width/height)));
+    }
+}   
+
+
+__global__ void simple_bouyancy_2(float* temp, float2* force, float dt, float sig, float alpha, float* t_avg, size_t pitch_skalar,  size_t pitch_vector, int width, int height){
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+    if (x < width && y < height) {
+        float T = *((float*)((char*)temp + y * pitch_skalar)+x);
+        *((float2*)((char*)force + y * pitch_vector)+x)=make_float2(0, -alpha*T+sig*(T-(*t_avg/width/height)));
+    }
+}   
+
+__global__ void differences(float* d_data_old,float* d_data_new,  int* result, float epsilon, size_t pitch, int width, int height) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x < width && y < height) {
+        int pitch_in_floats = pitch / sizeof(float);
+
+        float val_old = d_data_old[y * pitch_in_floats + x];
+        float val_new = d_data_new[y * pitch_in_floats + x];
+
+        if (fabsf(val_old - val_new) > epsilon) {
+            atomicAdd(result, 1);
+        }
+    }
+}
+
+__global__ void vec_differences(float2* d_data_old,float2* d_data_new,  int* result, float epsilon, size_t pitch, int width, int height) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x < width && y < height) {
+        int pitch_in_floats = pitch / sizeof(float2);
+
+        float2 val_old = d_data_old[y * pitch_in_floats + x];
+        float2 val_new = d_data_new[y * pitch_in_floats + x];
+
+        if (fabsf(val_old.x - val_new.x) > epsilon || fabsf(val_old.y - val_new.y) > epsilon ) {
+            atomicAdd(result, 1);
+        }
+    }
+}
+
+
+__global__ void add_force(float2* u, float2* force, char* boundary, float dt, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+    if (*((char*)((char*)boundary + y * pitch_boundary) + x)) return;
+    if (x >= width || y >= height)
+        return;
+
+    size_t pitch_v = pitch_vector / sizeof(float2);  
+
+    float2 u_val = u[y * pitch_v + x];
+    float2 f_val = force[y * pitch_v + x];
+
+    u[y * pitch_v + x] = make_float2(
+        u_val.x + dt * f_val.x,
+        u_val.y + dt * f_val.y
+    );
+}
+
+__global__ void add_force_buoyancy(float2* u, float2* force, char* boundary, float dt, float vmax, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+    if (*((char*)((char*)boundary + y * pitch_boundary) + x)) return;
+    if (x >= width || y >= height)
+        return;
+
+    size_t pitch_v = pitch_vector / sizeof(float2);  
+
+    float2 u_val = u[y * pitch_v + x];
+    float2 f_val = force[y * pitch_v + x];
+
+    float x_val_new = u_val.x + dt * f_val.x;
+    float y_val_new = u_val.y + dt * f_val.y;
+    u[y * pitch_v + x] = make_float2(
+        fminf(fmaxf(x_val_new, -vmax), vmax),
+        fminf(fmaxf(y_val_new, -vmax), vmax)
+    );
+}
+
+
+
+
+__global__ void skalar_diffusion_implicit( float* dye_old, float* dye_new, const char* boundary, float alpha, size_t pitch, size_t pitch_boundary,int width, int height ) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+
+    if (x >= 1 && x < width - 1 && y >= 1 && y < height - 1) {
+        const char* row_b = (char*)((char*)boundary + y * pitch_boundary);
+        const char* row_b_up = (char*)((char*)boundary + (y+1) * pitch_boundary);
+        const char* row_b_down = (char*)((char*)boundary + (y-1) * pitch_boundary);
+
+        float* row_new = (float*)((char*)dye_new + y * pitch);
+
+        float* row_old  = (float*)((char*)dye_old + y * pitch);
+        float* row_up  = (float*)((char*)dye_old + (y+1) * pitch);
+        float* row_down  = (float*)((char*)dye_old + (y-1) * pitch);
+        
+        if (row_b[x] != 0) {
+            row_new[x] = row_old[x];  
+            return;
+        }
+
+        
+       
+
+        float center = row_old[x];
+        float up     = row_up[x];
+        float down   = row_down[x];
+        float left   = row_old[x - 1];
+        float right  = row_old[x + 1];
+
+
+
+        row_new[x] = (center + alpha * (left + right + up + down)) / (1.0f + 4.0f * alpha);
+    }
+}
+
+__global__ void vel_diffusion_implicit(float2* u_old, float2* u_new, const char* boundary, float vis,float dt,float dx,size_t pitch_vec, size_t pitch_boundary, int width,int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+
+    if (x >= 1 && x < width - 1 && y >= 1 && y < height - 1) {
+        const char* row_b = (char*)((char*)boundary + y * pitch_boundary);
+        if (row_b[x]) {
+            float2* row_new = (float2*)((char*)u_new + y * pitch_vec);
+            float2* row_old = (float2*)((char*)u_old + y * pitch_vec);
+            row_new[x] = row_old[x];
+            return;
+        }
+
+        float a = dt * vis / (dx * dx);
+        float denom = 1.0f + 4.0f * a;
+        size_t pitch_f2 = pitch_vec / sizeof(float2);
+
+        float2 center = u_old[y * pitch_f2 + x];
+        float2 up     = u_old[(y + 1) * pitch_f2 + x];
+        float2 down   = u_old[(y - 1) * pitch_f2 + x];
+        float2 left   = u_old[y * pitch_f2 + x - 1];
+        float2 right  = u_old[y * pitch_f2 + x + 1];
+
+        float2 result;
+        result.x = (center.x + a * (left.x + right.x + up.x + down.x)) / denom;
+        result.y = (center.y + a * (left.y + right.y + up.y + down.y)) / denom;
+
+        u_new[y * pitch_f2 + x] = result;
+    }
+}
+
+
+
+
+
+__global__ void calc_pressure(float* p, float* p2, float* divergence, size_t pitch_skalar, float dx, int width, int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+
+    if (x <= 0 || y <= 0 || x >= width - 1 || y >= height - 1) return;
+
+    size_t pitch_f = pitch_skalar / sizeof(float);
+
+    float pL = p2[y * pitch_f + (x - 1)];
+    float pR = p2[y * pitch_f + (x + 1)];
+    float pT = p2[(y + 1) * pitch_f + x];
+    float pB = p2[(y - 1) * pitch_f + x];
+
+    float div = divergence[y * pitch_f + x];
+
+    p[y * pitch_f + x] = 0.25f * (pL + pR + pT + pB - dx * dx * div);
+}
+
+
+
+
+
+
+
+
+void simulation_update_step(float* dye, float* dye2, 
+                float2* u, float2* u2, 
+                char* boundary, 
+                float* p, float* p2, 
+                float* T, float* T_a, 
+                float2* force, float2* bouyancy_force, float2* gradient, 
+                float* divergence, 
+                float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon, 
+                size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, 
+                int width, int height, 
+                dim3 grid, dim3 block){
+    
+
+
+    int* h_dif=(int*)malloc(sizeof(int));
+
+    float* T_avg;
+    cudaMalloc(&T_avg, sizeof(float));
+    cudaMemset(T_avg, 0, sizeof(float));
+
+    int* d_dif;
+    cudaMalloc(&d_dif, sizeof *d_dif);
+    
+
+    compute_sum<<<grid, block>>>(dye, T_avg, pitch_skalar, width, height);
+    simple_bouyancy_2<<<grid, block>>>(dye, bouyancy_force,  dt, bouyancy, 0.001f, T_a, pitch_skalar, pitch_vector, width, height);
+    add_force_buoyancy<<<grid, block>>>(u, bouyancy_force, boundary, dt, vmax, pitch_vector, pitch_boundary, width, height);
+
+    add_force<<<grid, block>>>(u, force, boundary, dt, pitch_vector, pitch_boundary, width, height);
+    update_vector_boundary<<<grid, block>>>(u, boundary, pitch_vector, pitch_boundary, width, height);
+
+
+    advect_velocity<<<grid, block>>>(u, u2, boundary, dt, dx,  pitch_vector, pitch_boundary, width, height);
+    update_vector_boundary<<<grid, block>>>(u2, boundary, pitch_vector, pitch_boundary, width, height);
+    std::swap(u, u2);
+
+    
+    int i;
+    float a = vis * dt / (dx * dx);
+    for (i = 0; i < N; i++) {
+        vel_diffusion_implicit<<<grid, block>>>(u, u2, boundary, vis, dt, dx, pitch_vector, pitch_boundary, width, height);
+        update_vector_boundary<<<grid, block>>>(u2, boundary, pitch_vector, pitch_boundary, width, height);
+        std::swap(u, u2); 
+
+        cudaMemset(d_dif, 0, sizeof(int));
+        vec_differences<<<grid, block>>>(u, u2, d_dif, epsilon, pitch_vector, width, height);
+        cudaMemcpy(h_dif, d_dif, sizeof(int), cudaMemcpyDeviceToHost);    
+        if(*h_dif==0){
+            break;
+        }
+    }
+    if (i%2==0){
+        std::swap(u, u2);
+        
+    }
+
+
+    calc_divergence<<<grid, block>>>(u, divergence, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    for (int i=0; i<N; i++){    
+        calc_pressure<<<grid, block>>>(p, p2, divergence, pitch_skalar, dx, width, height);
+        update_skalar_boundary_Neumann<<<grid, block>>>(p2, boundary, pitch_skalar, pitch_boundary, width, height);
+        std::swap(p, p2);
+    }
+    if (N%2==1){
+        std::swap(p, p2);
+    }
+
+
+    calc_gradient<<<grid, block>>>(p, gradient, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    add_force<<<grid, block>>>(u, gradient, boundary, -1.0f, pitch_vector, pitch_boundary, width, height);
+    update_vector_boundary<<<grid, block>>>(u, boundary, pitch_vector, pitch_boundary,width, height);
+
+    
+    float alpha = vis * dt / (dx * dx);
+    for (int i = 0; i<N; i++) {
+        skalar_diffusion_implicit<<<grid, block>>>(dye, dye2, boundary, alpha, pitch_skalar, pitch_boundary,width, height);
+        std::swap(dye, dye);
+
+        cudaMemset(d_dif, 0, sizeof(int));
+        differences<<<grid, block>>>(dye, dye2, d_dif, epsilon, pitch_skalar, width, height);
+        cudaMemcpy(h_dif, d_dif, sizeof(int), cudaMemcpyDeviceToHost);
+        if(*h_dif==0){
+            break;
+        }
+    }     
+    if (i%2==0){
+        std::swap(dye, dye2);
+    } 
+    
+
+    advect_skalar<<<grid, block>>>(u, dye, dye2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+
+
+
+    free(h_dif);
+    cudaFree(d_dif);
+    cudaFree(T_avg);
+}
+
+

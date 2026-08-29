@@ -1,0 +1,27 @@
+# Aider
+.aider*
+
+# CUDA / compiled binaries
+a.out
+*.o
+*.out
+*.so
+
+# Generated benchmark/data output
+*.dat
+
+# Generated images
+*.png
+
+# Generated video/output
+*.mp4
+*.avi
+*.mov
+
+# Python/Jupyter
+__pycache__/
+.ipynb_checkpoints/
+
+# Common build directories
+build/
+bin/
