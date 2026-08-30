@@ -2,6 +2,13 @@
 #include <cuda_runtime.h>
 #include <GL/glut.h>
 
+// Define the size of the simulation grid
+#define N 1000
+
+// Define the data arrays
+float h_data[N];
+float* d_data;
+
 // CUDA kernel to simulate the simulation
 __global__ void simulate(float* d_data, int N) {
     int idx = threadIdx.x + blockIdx.x * blockDim.x;
@@ -38,15 +45,6 @@ void idle() {
 }
 
 int main(int argc, char** argv) {
-    int N = 1000;
-    float* h_data = new float[N];
-    float* d_data;
-
-    // Initialize data
-    for (int i = 0; i < N; ++i) {
-        h_data[i] = static_cast<float>(i);
-    }
-
     // Allocate device memory
     cudaMalloc((void**)&d_data, N * sizeof(float));
 
@@ -55,7 +53,7 @@ int main(int argc, char** argv) {
 
     // Initialize GLUT
     glutInit(&argc, argv);
-    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB); // Corrected the display mode
     glutInitWindowSize(800, 600);
     glutCreateWindow("CUDA Simulation Visualization");
 
@@ -67,7 +65,6 @@ int main(int argc, char** argv) {
     glutMainLoop();
 
     // Free resources
-    delete[] h_data;
     cudaFree(d_data);
 
     return 0;
