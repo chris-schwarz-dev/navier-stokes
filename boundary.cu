@@ -1,13 +1,20 @@
+// Top and bottom rows are solid walls, like the sides of a tube. Left
+// and right are left open on purpose, so a scene's initial or applied
+// velocity field can actually flow through the domain instead of being
+// zeroed the moment it reaches the edge (update_vector_boundary clamps
+// velocity to zero on every cell this marks as boundary). Advection and
+// force kernels already clamp their indices into range on their own, so
+// leaving these two edges open does not read or write out of bounds.
 __global__ void init_boundary(char* data, size_t pitch, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
     if (x < width && y < height) {
         char* row = (char*)((char*)data + y * pitch);
-        if (y==0 || y == height-1 || x==0 || x == width-1){
+        if (y==0 || y == height-1){
             row[x]=1;
         }
         else{
-            row[x] = 0;  
+            row[x] = 0;
         }
     }
 }
