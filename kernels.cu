@@ -374,8 +374,8 @@ void simulation_update_step(float* dye, float* dye2,
     cudaMalloc(&d_dif, sizeof *d_dif);
     
 
-    compute_sum<<<grid, block>>>(dye, T_avg, pitch_skalar, width, height);
-    simple_bouyancy_2<<<grid, block>>>(dye, bouyancy_force,  dt, bouyancy, 0.001f, T_a, pitch_skalar, pitch_vector, width, height);
+    compute_sum<<<grid, block>>>(T, T_avg, pitch_skalar, width, height);
+    simple_bouyancy_2<<<grid, block>>>(T, bouyancy_force,  dt, bouyancy, 0.001f, T_avg, pitch_skalar, pitch_vector, width, height);
     add_force_buoyancy<<<grid, block>>>(u, bouyancy_force, boundary, dt, vmax, pitch_vector, pitch_boundary, width, height);
 
     add_force<<<grid, block>>>(u, force, boundary, dt, pitch_vector, pitch_boundary, width, height);
@@ -401,21 +401,24 @@ void simulation_update_step(float* dye, float* dye2,
             break;
         }
     }
-    if (i%2==0){
-        std::swap(u, u2);
-        
-    }
+    // u already holds the latest result here: each loop iteration above
+    // ends with a swap right after writing the new value, so no matter
+    // how many iterations ran (full N, or an early break), u is current.
 
 
     calc_divergence<<<grid, block>>>(u, divergence, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
-    for (int i=0; i<N; i++){    
+    for (int i=0; i<N; i++){
         calc_pressure<<<grid, block>>>(p, p2, divergence, pitch_skalar, dx, width, height);
         update_skalar_boundary_Neumann<<<grid, block>>>(p2, boundary, pitch_skalar, pitch_boundary, width, height);
         std::swap(p, p2);
     }
-    if (N%2==1){
-        std::swap(p, p2);
-    }
+    // calc_pressure reads its old data from its second argument and
+    // writes the new value into its first argument, the opposite way
+    // round from the diffusion kernels above. So after the loop the
+    // latest pressure is always in p2, not p, regardless of how many
+    // iterations ran. One more swap is needed every time, not only
+    // when N is odd.
+    std::swap(p, p2);
 
 
     calc_gradient<<<grid, block>>>(p, gradient, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
@@ -426,7 +429,7 @@ void simulation_update_step(float* dye, float* dye2,
     float alpha = vis * dt / (dx * dx);
     for (int i = 0; i<N; i++) {
         skalar_diffusion_implicit<<<grid, block>>>(dye, dye2, boundary, alpha, pitch_skalar, pitch_boundary,width, height);
-        std::swap(dye, dye);
+        std::swap(dye, dye2);
 
         cudaMemset(d_dif, 0, sizeof(int));
         differences<<<grid, block>>>(dye, dye2, d_dif, epsilon, pitch_skalar, width, height);
@@ -434,11 +437,10 @@ void simulation_update_step(float* dye, float* dye2,
         if(*h_dif==0){
             break;
         }
-    }     
-    if (i%2==0){
-        std::swap(dye, dye2);
-    } 
-    
+    }
+    // dye already holds the latest result here, same reasoning as the
+    // velocity loop above.
+
 
     advect_skalar<<<grid, block>>>(u, dye, dye2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
 
