@@ -1,71 +1,211 @@
+
 #include <iostream>
-#include <cuda_runtime.h>
-#include <GL/glut.h>
+#include <fstream>
+#include <cmath>
+#include <sstream>
+#include <math.h>
+#include <filesystem> 
 
-// Define the size of the simulation grid
-#define N 1000
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdexcept>
+#include <string.h>
+#include <dirent.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <curand_kernel.h>
 
-// Define the data arrays
-float h_data[N];
-float* d_data;
 
-// CUDA kernel to simulate the simulation
-__global__ void simulate(float* d_data, int N) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if (idx < N) {
-        d_data[idx] += 0.1f; // Simple simulation update
+
+
+
+
+
+
+#include "skalar_fields.cu"
+#include "boundary.cu"
+#include "vector_fields.cu"
+#include "kernels.cu"
+
+#include "simulation_types.cu"
+
+
+#include "helpers.cu"
+
+
+int main(){
+    int width=1024;
+    int height=1024;
+    float scale=0.25f;
+
+    int timesteps=5000;
+    int save_interval=10;
+
+    dim3 block(32, 32);
+    dim3 grid((width + block.x - 1) / block.x,  (height + block.y - 1) / block.y);
+
+
+    size_t pitch_skalar;
+    size_t pitch_vector;
+    size_t pitch_logo;
+    size_t pitch_boundary;
+    
+    
+    float vis=5.0f;//0.1f;//0.5f;//0.001; for turbulence? 
+    float dt=0.1f;
+    float dx=1;
+    float vmax= 0.9*dx/dt;
+    int N=20;
+    float R=0.1*width;
+    float epsilon=1.0f;
+    float bouyancy=-0.01f;//-0.01f;
+    int lines = 9;
+    int Lx=0.1*width;
+    int Ly=0.5*height;
+    //dt
+
+    float* T_a;
+    cudaMalloc(&T_a, sizeof(float));
+
+    //float stabilität = vis*dt/(dx*dx)<0.25?;
+
+
+    float* h_output= new float[width * height];
+
+    float2 vec;
+    vec.x=8.0f;
+    vec.y=0.0f;
+    float RE=height*vec.x/vis;
+
+    #include "fields.cu"
+
+    
+
+    //init_sphere_force_sim(dye_field, dye_field_2, f_field, 100.0f,  R, pitch_skalar, pitch_vector, width, height, grid, block);
+    //init_large_sphere_force_sim(dye_field, dye_field_2, f_field, 100.0f,  R, pitch_skalar, pitch_vector, width, height, grid, block);
+    //init_lines_in_tube_flow_sim(dye_field, dye_field_2, 5, u_field, u_field_2, vec, pitch_skalar, pitch_vector, width, height, grid, block);
+    //init_sphere_in_tube_flow_sim(dye_field, dye_field_2, u_field, u_field_2, vec, R, pitch_skalar, pitch_vector, width, height, grid, block);
+    //init_tum_logo_diffusion_sim(dye_field, dye_field_2, logo, scale, pitch_skalar, pitch_vector, pitch_logo, width, height, grid, block);
+    //vis=1;
+    //init_tum_logo_force_sim(dye_field, dye_field_2, f_field, 2.0f, R,  logo, scale, pitch_skalar,pitch_vector, pitch_logo, width, height, grid, block);
+    init_lines_around_sphere_in_tube_flow_sim(dye_field, dye_field_2, lines, u_field, u_field_2, vec, boundary, R, -0.2*width, 0, pitch_skalar, pitch_vector,pitch_boundary, width, height, grid, block);
+    //init_enpass_sim(dye_field, dye_field_2, lines, u_field, u_field_2, vec, boundary, pitch_skalar, pitch_vector, pitch_boundary, Lx, Ly, width, height, grid, block);
+    
+    //init_heat_souce_top_bot_sphere_dye(dye_field, dye_field_2, temp_field, R, pitch_skalar, width, height, grid, block);
+    //init_tum_logo_object_sim(dye_field, dye_field_2, lines, u_field, u_field_2, vec, boundary, logo, scale, pitch_skalar,  pitch_vector,  pitch_boundary,  pitch_logo, width,  height, grid,  block);
+    //init_tum_logo_heat_source(dye_field, dye_field_2, u_field, u_field_2, make_float2(0.0f, 1.0f), boundary, logo, scale, pitch_skalar, pitch_vector, pitch_boundary, pitch_logo, width, height, grid, block);
+    
+
+    
+    /*
+    cudaEvent_t start, stop;
+	float milliseconds = 0;
+    float *u = new float[width*height]();
+    
+	cudaEventCreate(&start);
+	cudaEventCreate(&stop);
+	cudaEventRecord(start);
+	
+
+    float* h_output_skalar= new float[width * height];
+    float2* h_output_vector= new float2[width * height];
+    */
+    char* h_output_boundary= new char[width * height];
+
+    std::string folder ="w="+std::to_string(width)+"_h="+ std::to_string(height)+ "_dt="+std::to_string(dt);
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+
+
+
+    for (int j = 0; j < height; j++) {
+        cudaMemcpy(&h_output_boundary[j * width], (char*)((char*)boundary + j * pitch_boundary), width * sizeof(char), cudaMemcpyDeviceToHost);
     }
-}
+    write_boundary_to_file(h_output_boundary, dt, width, height);
+    /*
 
-// CUDA kernel to copy data to the host
-__global__ void copyToHost(float* d_data, float* h_data, int N) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if (idx < N) {
-        h_data[idx] = d_data[idx];
+    
+    cudaEventCreate(&start);
+	cudaEventCreate(&stop);
+	cudaEventRecord(start);
+	
+
+    for (int i=0; i< timesteps; i++){
+        if (i%save_interval==0){
+            for (int j = 0; j < height; j++) {
+                    cudaMemcpy(&h_output_skalar[j * width], (char*)dye_field + j * pitch_skalar, width * sizeof(float), cudaMemcpyDeviceToHost);
+                    //cudaMemcpy(&h_output_vector[j * width], (char*)u_field + j * pitch_vector, width * sizeof(float2), cudaMemcpyDeviceToHost);
+                    //cudaMemcpy(&h_output_boundary[j * width], (char*)((char*)boundary + j * pitch_boundary), width * sizeof(char), cudaMemcpyDeviceToHost);
+                }
+            write_to_file(h_output_skalar, i, dt, width, height);
+            //write_boundary_to_file(h_output_boundary, i, dt, width, height);
+            //write_vector_x_to_file(h_output_vector, i, dt, width, height);
+            //write_vector_y_to_file(h_output_vector, i, dt, width, height);
+            save_gpu_pitched_array_to_file(dye_field, i, dt, pitch_skalar,  width, height);
+            std::cout << "Saved step " << i << " to file.\n";
+        }
+
+        simulation_update_step(dye_field, dye_field_2, 
+                            u_field, u_field_2, 
+                            boundary, 
+                            pressure_field, pressure_field_2, 
+                            temp_field, T_a,
+                            f_field, buoyancy_field, gradient_field, 
+                            div_field, 
+                            vis, bouyancy, vmax, dt, dx, N, epsilon,
+                            pitch_skalar, pitch_vector, pitch_boundary,
+                            width, height, 
+                            grid, block);
+        std::swap(dye_field, dye_field_2);
+
     }
-}
+    
+    cudaEventRecord(stop);
+	cudaEventSynchronize(stop);
+	cudaEventElapsedTime(&milliseconds, start, stop);
 
-// OpenGL display function
-void display() {
-    glClear(GL_COLOR_BUFFER_BIT);
-    glBegin(GL_POINTS);
-    for (int i = 0; i < N; ++i) {
-        glVertex2f(i, h_data[i]);
-    }
-    glEnd();
-    glutSwapBuffers();
-}
+	std::cout << "Execution Time: " << milliseconds / 1000.0 << " seconds" << std::endl;
 
-// OpenGL idle function
-void idle() {
-    cudaDeviceSynchronize();
-    simulate<<<(N + 255) / 256, 256>>>(d_data, N);
-    copyToHost<<<(N + 255) / 256, 256>>>(d_data, h_data, N);
-    glutPostRedisplay();
-}
+	cudaEventDestroy(start);
+	cudaEventDestroy(stop);
+    */
+   int grids[] = {1, 2, 4, 8, 16, 32};
+    //int* grids = {1, 2, 4, 8, 16, 32};
 
-int main(int argc, char** argv) {
-    // Allocate device memory
-    cudaMalloc((void**)&d_data, N * sizeof(float));
+    Benchamark(5000, grids, 6,
+                dye_field, dye_field_2, 
+                u_field, u_field_2, 
+                boundary, 
+                pressure_field, pressure_field_2, 
+                temp_field, T_a,
+                f_field, buoyancy_field, gradient_field, 
+                div_field, 
+                vis, bouyancy, vmax, dt, dx, N, epsilon,
+                pitch_skalar, pitch_vector, pitch_boundary,
+                width, height);
 
-    // Copy data to device
-    cudaMemcpy(d_data, h_data, N * sizeof(float), cudaMemcpyHostToDevice);
 
-    // Initialize GLUT
-    glutInit(&argc, argv);
-    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB); // Corrected the display mode
-    glutInitWindowSize(800, 600);
-    glutCreateWindow("CUDA Simulation Visualization");
 
-    // Set OpenGL display and idle functions
-    glutDisplayFunc(display);
-    glutIdleFunc(idle);
 
-    // Main loop
-    glutMainLoop();
+   
 
-    // Free resources
-    cudaFree(d_data);
+    cudaFree(logo);
+    cudaFree(dye_field);
+    cudaFree(dye_field_2);
+    cudaFree(pressure_field);
+    cudaFree(pressure_field_2);
+    cudaFree(div_field);
+    cudaFree(boundary);
+
+
+    cudaFree(u_field);
+    cudaFree(u_field_2);
+    cudaFree(f_field);
+    cudaFree(gradient_field);
+
+
 
     return 0;
 }
+
+
