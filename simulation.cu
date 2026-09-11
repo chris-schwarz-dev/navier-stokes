@@ -35,6 +35,7 @@
 
 #ifdef LIVE_VIEW
 #include "renderer.cu"
+#include "imgui_overlay.h"
 #endif
 
 
@@ -136,6 +137,13 @@ int main(){
         std::cerr << "Failed to initialize live view window.\n";
         return 1;
     }
+    // Must run after init_live_view's own glfwSetKeyCallback: Dear
+    // ImGui's GLFW backend chains whatever key callback was already
+    // installed on the window, so it needs one already there to chain.
+    if (!init_imgui_overlay(live_view_window())) {
+        std::cerr << "Failed to initialize the controls overlay.\n";
+        return 1;
+    }
     update_boundary_overlay(h_output_boundary, width, height);
 
     std::cout << "Controls: 1-" << SCENE_COUNT << " switch scene, [ and ] step to previous/next scene, "
@@ -144,6 +152,27 @@ int main(){
     float* h_dye = new float[width * height];
     int step = 0;
     int current_scene = 1;  // matches the scene already set up above
+    int pending_width = width;
+    int pending_height = height;
+
+    // Reloads current_scene into the existing (possibly just resized)
+    // buffers, and refreshes the boundary overlay to match. Shared by
+    // the scene-switch/reset path and the post-resize path below.
+    auto reload_current_scene = [&]() {
+        SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
+                          f_field, buoyancy_field, gradient_field,
+                          pressure_field, pressure_field_2, div_field, temp_field,
+                          boundary, logo, scale,
+                          pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
+                          width, height, grid, block};
+        load_scene(ctx, current_scene, lines, R, vec);
+        step = 0;
+
+        for (int j = 0; j < height; j++) {
+            cudaMemcpy(&h_output_boundary[j * width], (char*)boundary + j * pitch_boundary, width * sizeof(char), cudaMemcpyDeviceToHost);
+        }
+        update_boundary_overlay(h_output_boundary, width, height);
+    };
 
     while (!live_view_should_close()) {
         int requested_scene = live_view_take_scene_request();
@@ -158,19 +187,7 @@ int main(){
                 // wrap around within 1..SCENE_COUNT
                 current_scene = ((current_scene - 1 + scene_delta + SCENE_COUNT) % SCENE_COUNT) + 1;
             }
-            SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
-                              f_field, buoyancy_field, gradient_field,
-                              pressure_field, pressure_field_2, div_field, temp_field,
-                              boundary, logo, scale,
-                              pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
-                              width, height, grid, block};
-            load_scene(ctx, current_scene, lines, R, vec);
-            step = 0;
-
-            for (int j = 0; j < height; j++) {
-                cudaMemcpy(&h_output_boundary[j * width], (char*)boundary + j * pitch_boundary, width * sizeof(char), cudaMemcpyDeviceToHost);
-            }
-            update_boundary_overlay(h_output_boundary, width, height);
+            reload_current_scene();
         }
 
         if (!live_view_paused()) {
@@ -203,8 +220,33 @@ int main(){
                  live_view_paused() ? ", paused" : "",
                  live_view_buoyancy_enabled() ? "" : ", buoyancy off");
         render_dye_field(h_dye, width, height, step, status);
+
+        SimControls controls{dt, vis, vec.x, bouyancy, R, N, current_scene,
+                              width, height, pending_width, pending_height};
+        bool apply_resize = draw_controls_overlay(controls);
+
+        present_frame();
+
+        if (apply_resize) {
+            SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
+                              f_field, buoyancy_field, gradient_field,
+                              pressure_field, pressure_field_2, div_field, temp_field,
+                              boundary, logo, scale,
+                              pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
+                              width, height, grid, block};
+            resize_simulation(ctx, pending_width, pending_height);
+
+            delete[] h_dye;
+            h_dye = new float[width * height];
+            delete[] h_output_boundary;
+            h_output_boundary = new char[width * height];
+
+            resize_live_view(width, height);
+            reload_current_scene();
+        }
     }
 
+    shutdown_imgui_overlay();
     shutdown_live_view();
     delete[] h_dye;
 #else

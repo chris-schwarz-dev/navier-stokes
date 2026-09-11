@@ -28,13 +28,23 @@ the same way it always was.
 ### Live viewer build
 
 ```
-nvcc -DLIVE_VIEW -o simulation simulation.cu -lGLEW -lglfw -lGL
+./build_live.sh
+./simulation
 ```
+
+A plain `nvcc` command is not enough for this build: the parameter
+control panel uses Dear ImGui (vendored under `third_party/imgui`,
+plain C++, not CUDA), so it is compiled separately with `g++` and
+linked together with the `nvcc`-compiled simulation. `build_live.sh`
+does this in one step and caches ImGui's own object files under
+`build/imgui/` (delete that directory to force a full rebuild, for
+example after updating the vendored ImGui version).
 
 Opens a window and renders the dye field directly, step by step, via
 OpenGL, with no `.dat` files and no notebook step needed to see the
-result. The window title shows the current step count, steps/sec, and
-scene status. Controls:
+result. Obstacles (tube walls, the sphere, the TUM logo) are drawn as a
+flat gray so they're visible. The window title shows the current step
+count, steps/sec, and scene status. Controls:
 
 | Key | Action |
 |-----|--------|
@@ -45,15 +55,23 @@ scene status. Controls:
 | `B` | toggle buoyancy on or off |
 | `Esc` | quit |
 
+A "Simulation controls" panel (Dear ImGui) lets you adjust step size,
+viscosity, and Jacobi iteration count live, plus inflow speed, obstacle
+radius, or buoyancy strength when the active scene uses them, and the
+grid resolution (applies on demand via a button, since it reallocates
+every buffer). See `imgui_overlay.cpp`.
+
 Scenes are listed in `scene_registry.cu`, each wrapping one of the
 `init_*_sim` functions from `simulation_types.cu`.
 
-This path only touches `main()`'s I/O and, for scene switching, which
-fields get re-initialized. The physics (`simulation_update_step` in
-`kernels.cu`) is identical between both builds.
+This path only touches `main()`'s I/O and, for scene switching and
+resizing, which fields get (re)initialized. The physics
+(`simulation_update_step` in `kernels.cu`) is identical between both
+builds.
 
 Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
-`libglew-dev`, `libgl1-mesa-dev` or equivalent).
+`libglew-dev`, `libgl1-mesa-dev` or equivalent), and a C++ compiler
+(`g++`) for the Dear ImGui object files.
 
 ## Files
 
@@ -65,7 +83,10 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 - `kernels.cu`: advection, diffusion, buoyancy, pressure projection
 - `helpers.cu`: file I/O and benchmarking
 - `renderer.cu`: live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
-- `scene_registry.cu`: runtime scene switching for the live viewer
+- `scene_registry.cu`: runtime scene switching and grid resize for the live viewer
+- `imgui_overlay.h` / `imgui_overlay.cpp`: the live parameter control panel
+- `third_party/imgui/`: vendored Dear ImGui (see its `LICENSE.txt`)
+- `build_live.sh`: builds the live viewer (compiles ImGui + `nvcc`, then links)
 
 ## Benchmarking across versions
 

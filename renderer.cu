@@ -222,11 +222,19 @@ bool init_live_view(int width, int height, const char* title) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+    glViewport(0, 0, width, height);
+
     g_tex_width = width;
     g_tex_height = height;
     g_title_base = title;
 
     return true;
+}
+
+// The GLFWwindow*, for initializing an overlay (Dear ImGui) that needs
+// to attach to the same window and GL context.
+GLFWwindow* live_view_window() {
+    return g_window;
 }
 
 // Uploads the boundary mask (host-side, row-major, width*height chars,
@@ -237,6 +245,29 @@ void update_boundary_overlay(const char* h_boundary, int width, int height) {
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_UNSIGNED_BYTE, h_boundary);
+}
+
+// Resizes the window and both textures to a new simulation resolution.
+// Call once right after resize_simulation() (scene_registry.cu) changes
+// the actual grid size; the dye and boundary textures' contents are
+// undefined until the next render_dye_field()/update_boundary_overlay()
+// call, which the caller should do right after loading a scene at the
+// new size.
+void resize_live_view(int new_width, int new_height) {
+    glfwSetWindowSize(g_window, new_width, new_height);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, new_width, new_height, 0, GL_RED, GL_FLOAT, nullptr);
+
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, new_width, new_height, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+
+    glViewport(0, 0, new_width, new_height);
+
+    g_tex_width = new_width;
+    g_tex_height = new_height;
 }
 
 bool live_view_should_close() {
@@ -317,7 +348,13 @@ void render_dye_field(const float* h_data, int width, int height, int step, cons
     snprintf(title, sizeof(title), "%s, step %d, %.1f steps/s, %s",
              g_title_base.c_str(), step, fps, status);
     glfwSetWindowTitle(g_window, title);
+}
 
+// Swaps buffers and polls input. Call once per frame, after
+// render_dye_field() and after any overlay (Dear ImGui) has drawn on
+// top of it, not from inside render_dye_field() itself, so an overlay
+// gets a chance to render into the same frame first.
+void present_frame() {
     glfwSwapBuffers(g_window);
     glfwPollEvents();
 }
