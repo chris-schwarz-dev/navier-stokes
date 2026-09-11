@@ -46,8 +46,8 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 ## Files
 
 - `simulation.cu`: `main()`, driver loop, scene setup
-- `simulation_types.cu`: GPU buffer allocation
-- `fields.cu`: named scene initializers (sphere, tube flow, TUM logo, and so on)
+- `simulation_types.cu`: named scene initializers (sphere, tube flow, TUM logo, and so on)
+- `fields.cu`: GPU buffer allocation, spliced directly into `main()` via `#include`
 - `boundary.cu`: boundary-mask kernels and boundary I/O
 - `skalar_fields.cu` / `vector_fields.cu`: scalar/vector field init kernels
 - `kernels.cu`: advection, diffusion, buoyancy, pressure projection
