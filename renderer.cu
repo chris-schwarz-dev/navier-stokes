@@ -19,6 +19,7 @@ namespace {
 
 GLFWwindow* g_window = nullptr;
 GLuint g_texture = 0;
+GLuint g_boundary_texture = 0;
 GLuint g_program = 0;
 GLuint g_vao = 0;
 GLint  g_uniform_max_value = -1;
@@ -76,11 +77,15 @@ void main() {
 
 // Scalar dye density -> color. A simple dark-purple -> red -> orange ->
 // pale-yellow "fire" palette, which reads well for smoke/dye density.
+// Solid boundary cells (walls, sphere, TUM logo) are drawn as a flat
+// neutral gray on top of that, so obstacles are visible instead of
+// just showing whatever dye happens to be at that pixel.
 const char* kFragmentShaderSrc = R"GLSL(
 #version 330 core
 in vec2 v_texcoord;
 out vec4 frag_color;
 uniform sampler2D u_field;
+uniform sampler2D u_boundary;
 uniform float u_max_value;
 uniform float u_gamma;
 
@@ -99,6 +104,11 @@ vec3 fire_colormap(float t) {
 }
 
 void main() {
+    float is_boundary = texture(u_boundary, v_texcoord).r;
+    if (is_boundary > 0.5) {
+        frag_color = vec4(0.55, 0.55, 0.60, 1.0);
+        return;
+    }
     float density = texture(u_field, v_texcoord).r;
     float t = pow(clamp(density / u_max_value, 0.0, 1.0), u_gamma);
     frag_color = vec4(fire_colormap(t), 1.0);
@@ -182,16 +192,33 @@ bool init_live_view(int width, int height, const char* title) {
     glDeleteShader(fs);
     g_uniform_max_value = glGetUniformLocation(g_program, "u_max_value");
     g_uniform_gamma = glGetUniformLocation(g_program, "u_gamma");
+    glUseProgram(g_program);
+    glUniform1i(glGetUniformLocation(g_program, "u_field"), 0);
+    glUniform1i(glGetUniformLocation(g_program, "u_boundary"), 1);
 
     // Core profile requires a bound VAO even though the quad's vertices
     // are generated in the vertex shader from gl_VertexID.
     glGenVertexArrays(1, &g_vao);
 
     glGenTextures(1, &g_texture);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, width, height, 0, GL_RED, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    // Boundary mask (walls, sphere, TUM logo), drawn as a flat overlay
+    // color by the shader. One byte per pixel, 0 or 1. Uploaded only
+    // when the boundary actually changes (scene load/reset), not every
+    // frame, since it almost never changes between those events.
+    glGenTextures(1, &g_boundary_texture);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
@@ -200,6 +227,16 @@ bool init_live_view(int width, int height, const char* title) {
     g_title_base = title;
 
     return true;
+}
+
+// Uploads the boundary mask (host-side, row-major, width*height chars,
+// 0 or nonzero) so obstacles are drawn. Call this once at startup and
+// again whenever a scene switch or reset changes the boundary; it does
+// not need to be called every frame.
+void update_boundary_overlay(const char* h_boundary, int width, int height) {
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_UNSIGNED_BYTE, h_boundary);
 }
 
 bool live_view_should_close() {
@@ -251,6 +288,7 @@ int live_view_take_scene_delta() {
 // ~100-unit dye scenes set up in simulation_types.cu.
 void render_dye_field(const float* h_data, int width, int height, int step, const char* status = "",
                        float max_value = 100.0f, float gamma = 0.5f) {
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_texture);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_FLOAT, h_data);
 
@@ -286,6 +324,7 @@ void render_dye_field(const float* h_data, int width, int height, int step, cons
 
 void shutdown_live_view() {
     if (g_texture) glDeleteTextures(1, &g_texture);
+    if (g_boundary_texture) glDeleteTextures(1, &g_boundary_texture);
     if (g_vao) glDeleteVertexArrays(1, &g_vao);
     if (g_program) glDeleteProgram(g_program);
     if (g_window) glfwDestroyWindow(g_window);

@@ -136,6 +136,7 @@ int main(){
         std::cerr << "Failed to initialize live view window.\n";
         return 1;
     }
+    update_boundary_overlay(h_output_boundary, width, height);
 
     std::cout << "Controls: 1-" << SCENE_COUNT << " switch scene, [ and ] step to previous/next scene, "
               << "space pause or resume, r reset scene, b toggle buoyancy, esc quit.\n";
@@ -165,6 +166,11 @@ int main(){
                               width, height, grid, block};
             load_scene(ctx, current_scene, lines, R, vec);
             step = 0;
+
+            for (int j = 0; j < height; j++) {
+                cudaMemcpy(&h_output_boundary[j * width], (char*)boundary + j * pitch_boundary, width * sizeof(char), cudaMemcpyDeviceToHost);
+            }
+            update_boundary_overlay(h_output_boundary, width, height);
         }
 
         if (!live_view_paused()) {
