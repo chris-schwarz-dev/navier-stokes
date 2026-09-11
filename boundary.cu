@@ -5,6 +5,35 @@
 // velocity to zero on every cell this marks as boundary). Advection and
 // force kernels already clamp their indices into range on their own, so
 // leaving these two edges open does not read or write out of bounds.
+// Sets a fluid cell's value in a scalar field (temperature or dye) if
+// it directly touches a solid cell in the given boundary mask, an
+// obstacle-shaped heat halo. This is needed because temperature is
+// never diffused anywhere in this solver (only dye is): heating the
+// obstacle's own cells would do nothing to the fluid around it, since
+// buoyancy is computed per cell from that same cell's own temperature.
+// Marking the thin ring of fluid touching the obstacle instead gives a
+// fixed heat source that keeps driving buoyancy every step, the same
+// way the inlet lines scenes keep a fixed dye source at their column.
+//
+// Pass a boundary mask that holds only the obstacle you want to heat,
+// not the tube walls, or the whole top/bottom wall would be heated too.
+__global__ void add_boundary_adjacent_heat(float* data, const char* boundary, float value, size_t pitch, size_t pitch_boundary, int width, int height) {
+    int x = threadIdx.x + blockIdx.x * blockDim.x;
+    int y = threadIdx.y + blockIdx.y * blockDim.y;
+    if (x < 1 || x >= width - 1 || y < 1 || y >= height - 1) return;
+
+    const char* row_b = (char*)((char*)boundary + y * pitch_boundary);
+    if (row_b[x] != 0) return;
+
+    const char* row_b_up = (char*)((char*)boundary + (y + 1) * pitch_boundary);
+    const char* row_b_down = (char*)((char*)boundary + (y - 1) * pitch_boundary);
+
+    if (row_b[x - 1] || row_b[x + 1] || row_b_up[x] || row_b_down[x]) {
+        float* row = (float*)((char*)data + y * pitch);
+        row[x] = value;
+    }
+}
+
 __global__ void init_boundary(char* data, size_t pitch, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;

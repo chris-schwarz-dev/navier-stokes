@@ -38,7 +38,7 @@ scene status. Controls:
 
 | Key | Action |
 |-----|--------|
-| `1`-`6` | switch to that scene |
+| `1`-`7` | switch to that scene |
 | `[` / `]` | step to the previous/next scene |
 | `Space` | pause or resume |
 | `R` | reset the current scene |

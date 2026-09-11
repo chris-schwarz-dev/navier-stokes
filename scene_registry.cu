@@ -31,7 +31,7 @@ struct SceneContext {
     dim3 block;
 };
 
-const int SCENE_COUNT = 6;
+const int SCENE_COUNT = 7;
 
 const char* scene_name(int scene_id) {
     switch (scene_id) {
@@ -41,6 +41,7 @@ const char* scene_name(int scene_id) {
         case 4: return "parallel lines in tube flow";
         case 5: return "TUM logo diffusion";
         case 6: return "TUM logo as obstacle in tube flow";
+        case 7: return "TUM logo as heat source";
         default: return "unknown";
     }
 }
@@ -64,6 +65,8 @@ void reset_fields_to_default(SceneContext& c) {
 
     init_boundary<<<c.grid, c.block>>>(c.boundary, c.pitch_boundary, c.width, c.height);
 }
+
+void load_tum_logo_heat_source_scene(SceneContext& c);
 
 // Resets all fields, then sets up the requested scene. lines, R, ox, oy
 // and vec are the same scene parameters main() already defines; they
@@ -102,7 +105,33 @@ void load_scene(SceneContext& c, int scene_id, int lines, float R, float2 vec) {
                                       c.pitch_skalar, c.pitch_vector, c.pitch_boundary, c.pitch_logo,
                                       c.width, c.height, c.grid, c.block);
             break;
+        case 7:
+            load_tum_logo_heat_source_scene(c);
+            break;
         default:
             break;
     }
+}
+
+// The TUM logo as a solid obstacle that heats the still fluid touching
+// it, driving buoyant convection with no imposed flow. Builds the
+// logo's outline into its own boundary mask (separate from c.boundary,
+// which already has the tube walls in it) purely so
+// add_boundary_adjacent_heat only sees the logo's own shape and does
+// not also heat the fluid touching the top/bottom walls.
+void load_tum_logo_heat_source_scene(SceneContext& c) {
+    init_tum_logo_boundary<<<c.grid, c.block>>>(c.boundary, c.logo, c.scale, c.pitch_boundary, c.pitch_logo, c.width, c.height);
+
+    char* logo_only_boundary;
+    cudaMalloc(&logo_only_boundary, c.pitch_boundary * c.height);
+    cudaMemset(logo_only_boundary, 0, c.pitch_boundary * c.height);
+    init_tum_logo_boundary<<<c.grid, c.block>>>(logo_only_boundary, c.logo, c.scale, c.pitch_boundary, c.pitch_logo, c.width, c.height);
+
+    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.temp_field, logo_only_boundary, 300.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
+    // Seed some dye in the same halo so the buoyant plume the heat
+    // drives is actually visible, dye is what gets rendered.
+    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.dye, logo_only_boundary, 80.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
+    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.dye2, logo_only_boundary, 80.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
+
+    cudaFree(logo_only_boundary);
 }
