@@ -6,29 +6,35 @@
 // one scene at compile time in main(). None of the physics in
 // kernels.cu is touched by this file.
 
+// Most members are references, not values: resize_simulation() below
+// needs to reassign the caller's actual pointer/pitch/dimension
+// variables (a full reallocation at a new grid size), not just write
+// through to whatever buffer they happened to point at when this
+// struct was built. logo, scale, and pitch_logo never change size, so
+// those stay plain values.
 struct SceneContext {
-    float* dye;
-    float* dye2;
-    float2* u;
-    float2* u2;
-    float2* f_field;
-    float2* buoyancy_field;
-    float2* gradient_field;
-    float* pressure;
-    float* pressure2;
-    float* div_field;
-    float* temp_field;
-    char* boundary;
+    float*& dye;
+    float*& dye2;
+    float2*& u;
+    float2*& u2;
+    float2*& f_field;
+    float2*& buoyancy_field;
+    float2*& gradient_field;
+    float*& pressure;
+    float*& pressure2;
+    float*& div_field;
+    float*& temp_field;
+    char*& boundary;
     float* logo;
     float scale;
-    size_t pitch_skalar;
-    size_t pitch_vector;
-    size_t pitch_boundary;
+    size_t& pitch_skalar;
+    size_t& pitch_vector;
+    size_t& pitch_boundary;
     size_t pitch_logo;
-    int width;
-    int height;
-    dim3 grid;
-    dim3 block;
+    int& width;
+    int& height;
+    dim3& grid;
+    dim3& block;
 };
 
 const int SCENE_COUNT = 7;
@@ -134,4 +140,55 @@ void load_tum_logo_heat_source_scene(SceneContext& c) {
     add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.dye2, logo_only_boundary, 80.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
 
     cudaFree(logo_only_boundary);
+}
+
+void free_all_fields(SceneContext& c) {
+    cudaFree(c.dye);
+    cudaFree(c.dye2);
+    cudaFree(c.pressure);
+    cudaFree(c.pressure2);
+    cudaFree(c.div_field);
+    cudaFree(c.temp_field);
+    cudaFree(c.boundary);
+    cudaFree(c.u);
+    cudaFree(c.u2);
+    cudaFree(c.f_field);
+    cudaFree(c.buoyancy_field);
+    cudaFree(c.gradient_field);
+}
+
+// Allocates every field at whatever c.width/c.height currently are.
+// Mirrors the allocation fields.cu does once at startup; this is the
+// same thing, just callable again at a new size.
+void allocate_all_fields(SceneContext& c) {
+    cudaMallocPitch(&c.dye, &c.pitch_skalar, c.width * sizeof(float), c.height);
+    cudaMalloc(&c.dye2, c.pitch_skalar * c.height);
+    cudaMalloc(&c.pressure, c.pitch_skalar * c.height);
+    cudaMalloc(&c.pressure2, c.pitch_skalar * c.height);
+    cudaMalloc(&c.div_field, c.pitch_skalar * c.height);
+    cudaMalloc(&c.temp_field, c.pitch_skalar * c.height);
+
+    cudaMallocPitch(&c.boundary, &c.pitch_boundary, c.width * sizeof(char), c.height);
+
+    cudaMallocPitch((void**)&c.u, &c.pitch_vector, c.width * sizeof(float2), c.height);
+    cudaMallocPitch((void**)&c.u2, &c.pitch_vector, c.width * sizeof(float2), c.height);
+    cudaMallocPitch((void**)&c.f_field, &c.pitch_vector, c.width * sizeof(float2), c.height);
+    cudaMallocPitch((void**)&c.buoyancy_field, &c.pitch_vector, c.width * sizeof(float2), c.height);
+    cudaMallocPitch((void**)&c.gradient_field, &c.pitch_vector, c.width * sizeof(float2), c.height);
+}
+
+// Frees every field, reallocates all of them at new_width/new_height,
+// and updates width/height/grid/block. Does not load a scene: the
+// caller should call load_scene() again afterward, since every buffer
+// comes back uninitialized. logo is untouched, it does not depend on
+// the simulation's own resolution.
+void resize_simulation(SceneContext& c, int new_width, int new_height) {
+    free_all_fields(c);
+
+    c.width = new_width;
+    c.height = new_height;
+    c.block = dim3(32, 32);
+    c.grid = dim3((new_width + c.block.x - 1) / c.block.x, (new_height + c.block.y - 1) / c.block.y);
+
+    allocate_all_fields(c);
 }
