@@ -137,8 +137,8 @@ int main(){
         return 1;
     }
 
-    std::cout << "Controls: 1-" << SCENE_COUNT << " switch scene, space pause or resume, "
-              << "r reset scene, b toggle buoyancy, esc quit.\n";
+    std::cout << "Controls: 1-" << SCENE_COUNT << " switch scene, [ and ] step to previous/next scene, "
+              << "space pause or resume, r reset scene, b toggle buoyancy, esc quit.\n";
 
     float* h_dye = new float[width * height];
     int step = 0;
@@ -146,12 +146,16 @@ int main(){
 
     while (!live_view_should_close()) {
         int requested_scene = live_view_take_scene_request();
+        int scene_delta = live_view_take_scene_delta();
         bool reset_requested = live_view_take_reset_request();
 
         if ((requested_scene != -1 && requested_scene != current_scene && requested_scene <= SCENE_COUNT)
-                || reset_requested) {
+                || scene_delta != 0 || reset_requested) {
             if (requested_scene != -1 && requested_scene <= SCENE_COUNT) {
                 current_scene = requested_scene;
+            } else if (scene_delta != 0) {
+                // wrap around within 1..SCENE_COUNT
+                current_scene = ((current_scene - 1 + scene_delta + SCENE_COUNT) % SCENE_COUNT) + 1;
             }
             SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
                               f_field, buoyancy_field, gradient_field,

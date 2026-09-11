@@ -39,6 +39,7 @@ scene status. Controls:
 | Key | Action |
 |-----|--------|
 | `1`-`6` | switch to that scene |
+| `[` / `]` | step to the previous/next scene |
 | `Space` | pause or resume |
 | `R` | reset the current scene |
 | `B` | toggle buoyancy on or off |

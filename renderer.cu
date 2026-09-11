@@ -35,6 +35,7 @@ bool g_paused = false;
 bool g_buoyancy_enabled = true;
 bool g_reset_requested = false;
 int  g_scene_request = -1;  // -1 means no pending request
+int  g_scene_delta = 0;     // +1 or -1 to step to the next/previous scene
 
 void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods) {
     (void)scancode;
@@ -52,6 +53,10 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
         g_buoyancy_enabled = !g_buoyancy_enabled;
     } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         g_scene_request = key - GLFW_KEY_0;
+    } else if (key == GLFW_KEY_RIGHT_BRACKET) {
+        g_scene_delta = 1;
+    } else if (key == GLFW_KEY_LEFT_BRACKET) {
+        g_scene_delta = -1;
     }
 }
 
@@ -228,6 +233,14 @@ int live_view_take_scene_request() {
     int requested = g_scene_request;
     g_scene_request = -1;
     return requested;
+}
+
+// Returns +1, -1, or 0 (no request) to step to the next/previous scene,
+// then clears it back to 0.
+int live_view_take_scene_delta() {
+    int delta = g_scene_delta;
+    g_scene_delta = 0;
+    return delta;
 }
 
 // Uploads one frame of the dye field (host-side, row-major, width*height
