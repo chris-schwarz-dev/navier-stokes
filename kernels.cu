@@ -58,13 +58,20 @@ __global__ void advect_velocity(float2* u_old, float2* u_new, char* boundary, fl
     if (!*((char*)((char*)boundary + y * pitch_boundary) + x)) {
         float2 vel = u_old[y * pitch_v + x];
 
-        
         float xt = x - vel.x * dt;
         float yt = y - vel.y * dt;
 
-        
-        int x1 = max(0, min(width  - 2, (int)floorf(xt)));
-        int y1 = max(0, min(height - 2, (int)floorf(yt)));
+        // Clamp the traced-back position itself, not just the floored
+        // index, so tx/ty always land in [0,1). Without this, a cell
+        // whose trace-back lands outside the domain (a fast inflow at
+        // the left edge, for example) gets a weight outside [0,1) and
+        // the bilinear formula below extrapolates instead of
+        // interpolating, corrupting velocity right at the edge.
+        xt = fminf(fmaxf(xt, 0.0f), width - 1.001f);
+        yt = fminf(fmaxf(yt, 0.0f), height - 1.001f);
+
+        int x1 = (int)xt;
+        int y1 = (int)yt;
         int x2 = x1 + 1;
         int y2 = y1 + 1;
 
@@ -271,20 +278,24 @@ __global__ void skalar_diffusion_implicit( float* dye_old, float* dye_new, const
         float* row_down  = (float*)((char*)dye_old + (y-1) * pitch);
         
         if (row_b[x] != 0) {
-            row_new[x] = row_old[x];  
+            row_new[x] = row_old[x];
             return;
         }
 
-        
-       
-
         float center = row_old[x];
-        float up     = row_up[x];
-        float down   = row_down[x];
-        float left   = row_old[x - 1];
-        float right  = row_old[x + 1];
 
-
+        // No-flux (insulating) wall condition: a solid neighbor
+        // reflects the center cell's own value back instead of
+        // supplying its own stored value, which is always 0 since
+        // dye never gets written into a wall cell. Without this, every
+        // fluid cell touching a wall, the sphere, or the TUM logo
+        // obstacle diffused toward that free 0 each step, silently
+        // absorbing dye into solid boundaries instead of keeping it in
+        // the fluid.
+        float up     = row_b_up[x]   ? center : row_up[x];
+        float down   = row_b_down[x] ? center : row_down[x];
+        float left   = row_b[x - 1]  ? center : row_old[x - 1];
+        float right  = row_b[x + 1]  ? center : row_old[x + 1];
 
         row_new[x] = (center + alpha * (left + right + up + down)) / (1.0f + 4.0f * alpha);
     }
