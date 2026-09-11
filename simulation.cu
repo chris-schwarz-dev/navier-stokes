@@ -32,6 +32,10 @@
 
 #include "helpers.cu"
 
+#ifdef LIVE_VIEW
+#include "renderer.cu"
+#endif
+
 
 int main(){
     int width=1024;
@@ -122,9 +126,45 @@ int main(){
         cudaMemcpy(&h_output_boundary[j * width], (char*)((char*)boundary + j * pitch_boundary), width * sizeof(char), cudaMemcpyDeviceToHost);
     }
     write_boundary_to_file(h_output_boundary, dt, width, height);
+
+#ifdef LIVE_VIEW
+    // Live viewer: render the dye field directly to a window each step
+    // instead of writing .dat/.bin snapshots to disk. The physics call
+    // below is unchanged from the file-saving path.
+    if (!init_live_view(width, height, "CUDA Fluid Simulation - Live")) {
+        std::cerr << "Failed to initialize live view window.\n";
+        return 1;
+    }
+
+    float* h_dye = new float[width * height];
+    int step = 0;
+    while (!live_view_should_close()) {
+        simulation_update_step(dye_field, dye_field_2,
+                            u_field, u_field_2,
+                            boundary,
+                            pressure_field, pressure_field_2,
+                            temp_field, T_a,
+                            f_field, buoyancy_field, gradient_field,
+                            div_field,
+                            vis, bouyancy, vmax, dt, dx, N, epsilon,
+                            pitch_skalar, pitch_vector, pitch_boundary,
+                            width, height,
+                            grid, block);
+        std::swap(dye_field, dye_field_2);
+        step++;
+
+        for (int j = 0; j < height; j++) {
+            cudaMemcpy(&h_dye[j * width], (char*)dye_field + j * pitch_skalar, width * sizeof(float), cudaMemcpyDeviceToHost);
+        }
+        render_dye_field(h_dye, width, height, step);
+    }
+
+    shutdown_live_view();
+    delete[] h_dye;
+#else
     /*
 
-    
+
     cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
@@ -183,11 +223,12 @@ int main(){
                 vis, bouyancy, vmax, dt, dx, N, epsilon,
                 pitch_skalar, pitch_vector, pitch_boundary,
                 width, height);
+#endif
 
 
 
 
-   
+
 
     cudaFree(logo);
     cudaFree(dye_field);

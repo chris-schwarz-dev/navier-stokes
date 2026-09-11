@@ -1,0 +1,57 @@
+# CUDA Fluid Simulation
+
+A 2D incompressible fluid (dye/smoke) simulation on the GPU, using a
+stable-fluids-style solver: advection, implicit diffusion, buoyancy,
+and a Jacobi-iteration pressure projection to keep the velocity field
+divergence-free. Solid boundaries (walls, a sphere, or the TUM logo)
+are supported as obstacles.
+
+## Building
+
+The simulation compiles as a single translation unit (`simulation.cu`
+pulls in the other `.cu` files via `#include`).
+
+### Default build (file-saving / benchmark path)
+
+```
+nvcc -o simulation simulation.cu
+```
+
+Runs whatever is active at the bottom of `main()` in `simulation.cu` --
+by default the Jacobi-block-size `Benchamark(...)` run, which writes
+timing results to a `.dat` file. The commented-out per-step `.dat`/`.bin`
+snapshot loop (`write_to_file`, `save_gpu_pitched_array_to_file`) is
+still there and can be re-enabled the same way it always was; those
+snapshots are what `plotBenchmarks.ipynb` / `video_creation.ipynb`
+expect to consume afterwards.
+
+### Live viewer build
+
+```
+nvcc -DLIVE_VIEW -o simulation simulation.cu -lGLEW -lglfw -lGL
+```
+
+Opens a window and renders the dye field directly, step by step, via
+OpenGL -- no `.dat` files, no notebook step needed to see the result.
+The window title shows the current step count and steps/sec. Press
+`Esc` or close the window to stop the simulation.
+
+This path only touches `main()`'s I/O -- the physics
+(`simulation_update_step` in `kernels.cu`) is identical between both
+builds.
+
+Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
+`libglew-dev`, `libgl1-mesa-dev` or equivalent).
+
+## Files
+
+- `simulation.cu` -- `main()`, driver loop, scene setup
+- `simulation_types.cu` -- GPU buffer allocation
+- `fields.cu` -- named scene initializers (sphere, tube flow, TUM logo, ...)
+- `boundary.cu` -- boundary-mask kernels and boundary I/O
+- `skalar_fields.cu` / `vector_fields.cu` -- scalar/vector field init kernels
+- `kernels.cu` -- advection, diffusion, buoyancy, pressure projection
+- `helpers.cu` -- file I/O and benchmarking
+- `renderer.cu` -- live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
+- `plotBenchmarks.ipynb` / `video_creation.ipynb` -- offline analysis of
+  the file-saving build's output

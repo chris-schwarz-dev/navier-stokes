@@ -3,6 +3,7 @@
 
 # CUDA / compiled binaries
 a.out
+simulation
 *.o
 *.out
 *.so
