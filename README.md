@@ -19,11 +19,11 @@ nvcc -o simulation simulation.cu
 
 Runs whatever is active at the bottom of `main()` in `simulation.cu` --
 by default the Jacobi-block-size `Benchamark(...)` run, which writes
-timing results to a `.dat` file. The commented-out per-step `.dat`/`.bin`
-snapshot loop (`write_to_file`, `save_gpu_pitched_array_to_file`) is
-still there and can be re-enabled the same way it always was; those
-snapshots are what `plotBenchmarks.ipynb` / `video_creation.ipynb`
-expect to consume afterwards.
+timing results to a `.dat` file (`w=<width>_h=<height>_N=<updates>.dat`,
+one `block_size seconds` line per grid size tested). The commented-out
+per-step `.dat`/`.bin` snapshot loop (`write_to_file`,
+`save_gpu_pitched_array_to_file`) is still there and can be re-enabled
+the same way it always was.
 
 ### Live viewer build
 
@@ -53,5 +53,19 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 - `kernels.cu` -- advection, diffusion, buoyancy, pressure projection
 - `helpers.cu` -- file I/O and benchmarking
 - `renderer.cu` -- live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
-- `plotBenchmarks.ipynb` / `video_creation.ipynb` -- offline analysis of
-  the file-saving build's output
+
+## Benchmarking across versions
+
+`scripts/benchmark_versions.sh` builds and times multiple tagged versions
+of this project side by side, each in its own isolated `git worktree` so
+your working tree is untouched:
+
+```
+scripts/benchmark_versions.sh v0-initial v1-live-view
+python3 scripts/plot_benchmark_comparison.py   # requires matplotlib: pip install matplotlib
+```
+
+This overlays each version's block-size-vs-time results from
+`Benchamark()` into `benchmark_comparison.png`. Tag a commit whenever you
+want a comparison point: `git tag v2-my-change` (add `-m "..."` for an
+annotated tag) then include it in the command above.
