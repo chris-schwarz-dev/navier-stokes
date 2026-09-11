@@ -33,12 +33,23 @@ nvcc -DLIVE_VIEW -o simulation simulation.cu -lGLEW -lglfw -lGL
 
 Opens a window and renders the dye field directly, step by step, via
 OpenGL, with no `.dat` files and no notebook step needed to see the
-result. The window title shows the current step count and steps/sec.
-Press `Esc` or close the window to stop the simulation.
+result. The window title shows the current step count, steps/sec, and
+scene status. Controls:
 
-This path only touches `main()`'s I/O. The physics
-(`simulation_update_step` in `kernels.cu`) is identical between both
-builds.
+| Key | Action |
+|-----|--------|
+| `1`-`6` | switch to that scene |
+| `Space` | pause or resume |
+| `R` | reset the current scene |
+| `B` | toggle buoyancy on or off |
+| `Esc` | quit |
+
+Scenes are listed in `scene_registry.cu`, each wrapping one of the
+`init_*_sim` functions from `simulation_types.cu`.
+
+This path only touches `main()`'s I/O and, for scene switching, which
+fields get re-initialized. The physics (`simulation_update_step` in
+`kernels.cu`) is identical between both builds.
 
 Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 `libglew-dev`, `libgl1-mesa-dev` or equivalent).
@@ -53,6 +64,7 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 - `kernels.cu`: advection, diffusion, buoyancy, pressure projection
 - `helpers.cu`: file I/O and benchmarking
 - `renderer.cu`: live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
+- `scene_registry.cu`: runtime scene switching for the live viewer
 
 ## Benchmarking across versions
 
