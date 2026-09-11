@@ -361,11 +361,20 @@ __global__ void calc_pressure(float* p, float* p2, float* divergence, size_t pit
 
 
 
-void simulation_update_step(float* dye, float* dye2, 
-                float2* u, float2* u2, 
-                char* boundary, 
-                float* p, float* p2, 
-                float* T, float* T_a, 
+// dye, u, and p are taken by reference (not by value) together with
+// their scratch buffers, because this function ping-pongs each pair
+// with std::swap an unpredictable, data-dependent number of times (the
+// Jacobi loops below can converge early). Swapping plain pointer
+// parameters only swaps this function's own local copies, it can never
+// tell the caller which buffer ended up holding the fresh result. With
+// reference parameters, every swap here directly updates the caller's
+// own variables, so the caller is always left pointing at the correct,
+// current buffer regardless of how many iterations any loop took.
+void simulation_update_step(float*& dye, float*& dye2,
+                float2*& u, float2*& u2,
+                char* boundary,
+                float*& p, float*& p2,
+                float* T, float* T_a,
                 float2* force, float2* bouyancy_force, float2* gradient, 
                 float* divergence, 
                 float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon, 

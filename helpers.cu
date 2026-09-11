@@ -191,7 +191,9 @@ void Benchamark(int N_updates, int* grid_sizes,  int num,
                                    width, height,
                                    grid2, block2);
             //save_gpu_pitched_array_to_file_2(dye, i, grid_sizes[k], dt, pitch_skalar,  width, height);
-            std::swap(dye, dye2);
+            // dye/dye2 (and u/u2, p/p2) are passed by reference above, so
+            // simulation_update_step already left them pointing at the
+            // correct, current buffer. No manual swap needed here.
         }
 
         cudaEventRecord(stop);

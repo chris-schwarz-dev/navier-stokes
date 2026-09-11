@@ -176,7 +176,10 @@ int main(){
                                 pitch_skalar, pitch_vector, pitch_boundary,
                                 width, height,
                                 grid, block);
-            std::swap(dye_field, dye_field_2);
+            // dye_field/dye_field_2 (and u_field/u_field_2, pressure_field/
+            // pressure_field_2) are passed by reference above, so
+            // simulation_update_step already left them pointing at the
+            // correct, current buffer. No manual swap needed here.
             step++;
         }
 
