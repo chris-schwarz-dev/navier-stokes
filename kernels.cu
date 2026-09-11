@@ -463,6 +463,12 @@ void simulation_update_step(float*& dye, float*& dye2,
 
 
     advect_skalar<<<grid, block>>>(u, dye, dye2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    // advect_skalar reads dye (the diffused result above) and writes the
+    // advected result into dye2, without this swap the caller would be
+    // left holding the pre-advection, diffusion-only frame every step,
+    // and the actual advected result would be discarded as scratch on
+    // the next call.
+    std::swap(dye, dye2);
 
 
 
