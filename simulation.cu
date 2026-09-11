@@ -28,6 +28,7 @@
 #include "kernels.cu"
 
 #include "simulation_types.cu"
+#include "scene_registry.cu"
 
 
 #include "helpers.cu"
@@ -136,27 +137,59 @@ int main(){
         return 1;
     }
 
+    std::cout << "Controls: 1-" << SCENE_COUNT << " switch scene, space pause or resume, "
+              << "r reset scene, b toggle buoyancy, esc quit.\n";
+
     float* h_dye = new float[width * height];
     int step = 0;
+    int current_scene = 1;  // matches the scene already set up above
+
     while (!live_view_should_close()) {
-        simulation_update_step(dye_field, dye_field_2,
-                            u_field, u_field_2,
-                            boundary,
-                            pressure_field, pressure_field_2,
-                            temp_field, T_a,
-                            f_field, buoyancy_field, gradient_field,
-                            div_field,
-                            vis, bouyancy, vmax, dt, dx, N, epsilon,
-                            pitch_skalar, pitch_vector, pitch_boundary,
-                            width, height,
-                            grid, block);
-        std::swap(dye_field, dye_field_2);
-        step++;
+        int requested_scene = live_view_take_scene_request();
+        bool reset_requested = live_view_take_reset_request();
+
+        if ((requested_scene != -1 && requested_scene != current_scene && requested_scene <= SCENE_COUNT)
+                || reset_requested) {
+            if (requested_scene != -1 && requested_scene <= SCENE_COUNT) {
+                current_scene = requested_scene;
+            }
+            SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
+                              f_field, buoyancy_field, gradient_field,
+                              pressure_field, pressure_field_2, div_field, temp_field,
+                              boundary, logo, scale,
+                              pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
+                              width, height, grid, block};
+            load_scene(ctx, current_scene, lines, R, vec);
+            step = 0;
+        }
+
+        if (!live_view_paused()) {
+            float active_bouyancy = live_view_buoyancy_enabled() ? bouyancy : 0.0f;
+            simulation_update_step(dye_field, dye_field_2,
+                                u_field, u_field_2,
+                                boundary,
+                                pressure_field, pressure_field_2,
+                                temp_field, T_a,
+                                f_field, buoyancy_field, gradient_field,
+                                div_field,
+                                vis, active_bouyancy, vmax, dt, dx, N, epsilon,
+                                pitch_skalar, pitch_vector, pitch_boundary,
+                                width, height,
+                                grid, block);
+            std::swap(dye_field, dye_field_2);
+            step++;
+        }
 
         for (int j = 0; j < height; j++) {
             cudaMemcpy(&h_dye[j * width], (char*)dye_field + j * pitch_skalar, width * sizeof(float), cudaMemcpyDeviceToHost);
         }
-        render_dye_field(h_dye, width, height, step);
+
+        char status[128];
+        snprintf(status, sizeof(status), "scene %d (%s)%s%s",
+                 current_scene, scene_name(current_scene),
+                 live_view_paused() ? ", paused" : "",
+                 live_view_buoyancy_enabled() ? "" : ", buoyancy off");
+        render_dye_field(h_dye, width, height, step, status);
     }
 
     shutdown_live_view();

@@ -1,0 +1,108 @@
+// Runtime scene switching for the live viewer.
+//
+// The scenes themselves are the init_*_sim functions in
+// simulation_types.cu. This file only adds a small layer on top so the
+// live viewer can pick one at runtime (number keys) instead of picking
+// one scene at compile time in main(). None of the physics in
+// kernels.cu is touched by this file.
+
+struct SceneContext {
+    float* dye;
+    float* dye2;
+    float2* u;
+    float2* u2;
+    float2* f_field;
+    float2* buoyancy_field;
+    float2* gradient_field;
+    float* pressure;
+    float* pressure2;
+    float* div_field;
+    float* temp_field;
+    char* boundary;
+    float* logo;
+    float scale;
+    size_t pitch_skalar;
+    size_t pitch_vector;
+    size_t pitch_boundary;
+    size_t pitch_logo;
+    int width;
+    int height;
+    dim3 grid;
+    dim3 block;
+};
+
+const int SCENE_COUNT = 6;
+
+const char* scene_name(int scene_id) {
+    switch (scene_id) {
+        case 1: return "lines around sphere in tube flow";
+        case 2: return "sphere with upward force";
+        case 3: return "sphere in tube flow";
+        case 4: return "parallel lines in tube flow";
+        case 5: return "TUM logo diffusion";
+        case 6: return "TUM logo as obstacle in tube flow";
+        default: return "unknown";
+    }
+}
+
+// Clears every field back to its starting state (zero dye, zero
+// velocity, plain outer-wall boundary) so a scene switch or reset does
+// not mix in whatever the previous scene left behind.
+void reset_fields_to_default(SceneContext& c) {
+    init_const_skalar_field<<<c.grid, c.block>>>(c.dye, 0, c.pitch_skalar, c.width, c.height);
+    init_const_skalar_field<<<c.grid, c.block>>>(c.dye2, 0, c.pitch_skalar, c.width, c.height);
+    init_const_skalar_field<<<c.grid, c.block>>>(c.pressure, 0, c.pitch_skalar, c.width, c.height);
+    init_const_skalar_field<<<c.grid, c.block>>>(c.pressure2, 0, c.pitch_skalar, c.width, c.height);
+    init_const_skalar_field<<<c.grid, c.block>>>(c.div_field, 0, c.pitch_skalar, c.width, c.height);
+    init_const_skalar_field<<<c.grid, c.block>>>(c.temp_field, 0, c.pitch_skalar, c.width, c.height);
+
+    init_empty_vector_field<<<c.grid, c.block>>>(c.u, c.pitch_vector, c.width, c.height);
+    init_empty_vector_field<<<c.grid, c.block>>>(c.u2, c.pitch_vector, c.width, c.height);
+    init_empty_vector_field<<<c.grid, c.block>>>(c.f_field, c.pitch_vector, c.width, c.height);
+    init_empty_vector_field<<<c.grid, c.block>>>(c.buoyancy_field, c.pitch_vector, c.width, c.height);
+    init_empty_vector_field<<<c.grid, c.block>>>(c.gradient_field, c.pitch_vector, c.width, c.height);
+
+    init_boundary<<<c.grid, c.block>>>(c.boundary, c.pitch_boundary, c.width, c.height);
+}
+
+// Resets all fields, then sets up the requested scene. lines, R, ox, oy
+// and vec are the same scene parameters main() already defines; they
+// are passed straight through to whichever init_*_sim function the
+// scene needs.
+void load_scene(SceneContext& c, int scene_id, int lines, float R, float2 vec) {
+    reset_fields_to_default(c);
+
+    int ox = -0.2 * c.width;
+    int oy = 0;
+
+    switch (scene_id) {
+        case 1:
+            init_lines_around_sphere_in_tube_flow_sim(c.dye, c.dye2, lines, c.u, c.u2, vec, c.boundary, R, ox, oy,
+                                                        c.pitch_skalar, c.pitch_vector, c.pitch_boundary,
+                                                        c.width, c.height, c.grid, c.block);
+            break;
+        case 2:
+            init_sphere_force_sim(c.dye, c.dye2, c.f_field, 100.0f, R,
+                                   c.pitch_skalar, c.pitch_vector, c.width, c.height, c.grid, c.block);
+            break;
+        case 3:
+            init_sphere_in_tube_flow_sim(c.dye, c.dye2, c.u, c.u2, vec, R,
+                                          c.pitch_skalar, c.pitch_vector, c.width, c.height, c.grid, c.block);
+            break;
+        case 4:
+            init_lines_in_tube_flow_sim(c.dye, c.dye2, lines, c.u, c.u2, vec,
+                                         c.pitch_skalar, c.pitch_vector, c.width, c.height, c.grid, c.block);
+            break;
+        case 5:
+            init_tum_logo_diffusion_sim(c.dye, c.dye2, c.logo, c.scale,
+                                         c.pitch_skalar, c.pitch_vector, c.pitch_logo, c.width, c.height, c.grid, c.block);
+            break;
+        case 6:
+            init_tum_logo_object_sim(c.dye, c.dye2, lines, c.u, c.u2, vec, c.boundary, c.logo, c.scale,
+                                      c.pitch_skalar, c.pitch_vector, c.pitch_boundary, c.pitch_logo,
+                                      c.width, c.height, c.grid, c.block);
+            break;
+        default:
+            break;
+    }
+}

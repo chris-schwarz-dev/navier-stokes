@@ -27,6 +27,34 @@ int    g_tex_width = 0;
 int    g_tex_height = 0;
 std::string g_title_base;
 
+// Input state set by key_callback and read once per frame by main().
+// This runs single threaded (GLFW callbacks fire during glfwPollEvents,
+// called from the same thread as the render loop), so plain globals are
+// fine here, no locking needed.
+bool g_paused = false;
+bool g_buoyancy_enabled = true;
+bool g_reset_requested = false;
+int  g_scene_request = -1;  // -1 means no pending request
+
+void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+    (void)scancode;
+    (void)mods;
+    if (action != GLFW_PRESS) {
+        return;
+    }
+    if (key == GLFW_KEY_ESCAPE) {
+        glfwSetWindowShouldClose(window, GLFW_TRUE);
+    } else if (key == GLFW_KEY_SPACE) {
+        g_paused = !g_paused;
+    } else if (key == GLFW_KEY_R) {
+        g_reset_requested = true;
+    } else if (key == GLFW_KEY_B) {
+        g_buoyancy_enabled = !g_buoyancy_enabled;
+    } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+        g_scene_request = key - GLFW_KEY_0;
+    }
+}
+
 const char* kVertexShaderSrc = R"GLSL(
 #version 330 core
 out vec2 v_texcoord;
@@ -133,6 +161,7 @@ bool init_live_view(int width, int height, const char* title) {
     }
     glfwMakeContextCurrent(g_window);
     glfwSwapInterval(1);  // vsync
+    glfwSetKeyCallback(g_window, key_callback);
 
     glewExperimental = GL_TRUE;
     GLenum glew_status = glewInit();
@@ -172,16 +201,43 @@ bool live_view_should_close() {
     return g_window == nullptr || glfwWindowShouldClose(g_window);
 }
 
-// Uploads one frame of the dye field (host-side, row-major, width*height
-// floats) and draws it. `step` and `sim_fps` are shown in the window title.
-// max_value/gamma tune the colormap; defaults suit the ~100-unit dye
-// scenes set up in fields.cu.
-void render_dye_field(const float* h_data, int width, int height, int step,
-                       float max_value = 100.0f, float gamma = 0.5f) {
-    if (glfwGetKey(g_window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
-        glfwSetWindowShouldClose(g_window, GLFW_TRUE);
-    }
+// Runtime controls, read once per frame by main():
+//   Esc            quit
+//   Space          pause or resume the simulation
+//   R              reset the current scene
+//   B              toggle buoyancy on or off
+//   1-9            switch to that scene number
+bool live_view_paused() {
+    return g_paused;
+}
 
+bool live_view_buoyancy_enabled() {
+    return g_buoyancy_enabled;
+}
+
+// Returns true exactly once per key press, then clears the request.
+bool live_view_take_reset_request() {
+    bool requested = g_reset_requested;
+    g_reset_requested = false;
+    return requested;
+}
+
+// Returns the requested scene number (1-9) once, then clears it back to
+// -1 until the next number key press.
+int live_view_take_scene_request() {
+    int requested = g_scene_request;
+    g_scene_request = -1;
+    return requested;
+}
+
+// Uploads one frame of the dye field (host-side, row-major, width*height
+// floats) and draws it. `step` and steps/sec are shown in the window
+// title, along with `status` (scene name, paused, buoyancy state, and
+// so on), supplied by the caller since renderer.cu does not know about
+// scenes. max_value/gamma tune the colormap; defaults suit the
+// ~100-unit dye scenes set up in simulation_types.cu.
+void render_dye_field(const float* h_data, int width, int height, int step, const char* status = "",
+                       float max_value = 100.0f, float gamma = 0.5f) {
     glBindTexture(GL_TEXTURE_2D, g_texture);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_FLOAT, h_data);
 
@@ -192,20 +248,24 @@ void render_dye_field(const float* h_data, int width, int height, int step,
     glBindVertexArray(g_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    // FPS/step counter in the title bar, refreshed twice a second.
+    // steps/sec is only recomputed twice a second, but the title itself
+    // is rebuilt every frame so a pause, reset, or scene switch shows up
+    // immediately instead of waiting for the next fps update.
     static double last_report_time = glfwGetTime();
     static int frames_since_report = 0;
+    static double fps = 0.0;
     frames_since_report++;
     double now = glfwGetTime();
     if (now - last_report_time >= 0.5) {
-        double fps = frames_since_report / (now - last_report_time);
-        char title[256];
-        snprintf(title, sizeof(title), "%s, step %d, %.1f steps/s",
-                 g_title_base.c_str(), step, fps);
-        glfwSetWindowTitle(g_window, title);
+        fps = frames_since_report / (now - last_report_time);
         last_report_time = now;
         frames_since_report = 0;
     }
+
+    char title[256];
+    snprintf(title, sizeof(title), "%s, step %d, %.1f steps/s, %s",
+             g_title_base.c_str(), step, fps, status);
+    glfwSetWindowTitle(g_window, title);
 
     glfwSwapBuffers(g_window);
     glfwPollEvents();
