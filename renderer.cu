@@ -3,7 +3,7 @@
 // Purpose: show the dye field directly in a window every step, instead of
 // writing .dat/.bin snapshots to disk and turning them into a video with
 // the Jupyter notebooks. The simulation itself (kernels.cu / helpers.cu)
-// is untouched -- this file only takes a host-side float buffer each frame
+// is untouched, this file only takes a host-side float buffer each frame
 // and draws it as a colormapped full-screen quad.
 //
 // Only compiled in when built with -DLIVE_VIEW (see README).
@@ -112,7 +112,7 @@ void glfw_error_callback(int error, const char* description) {
 }  // namespace
 
 // Creates the window, GL context, shader, texture, and empty VAO.
-// max_value/gamma control how dye density maps to brightness -- tune
+// max_value/gamma control how dye density maps to brightness. Tune
 // max_value to roughly the peak dye value the active scene injects.
 bool init_live_view(int width, int height, const char* title) {
     glfwSetErrorCallback(glfw_error_callback);
@@ -200,7 +200,7 @@ void render_dye_field(const float* h_data, int width, int height, int step,
     if (now - last_report_time >= 0.5) {
         double fps = frames_since_report / (now - last_report_time);
         char title[256];
-        snprintf(title, sizeof(title), "%s -- step %d -- %.1f steps/s",
+        snprintf(title, sizeof(title), "%s, step %d, %.1f steps/s",
                  g_title_base.c_str(), step, fps);
         glfwSetWindowTitle(g_window, title);
         last_report_time = now;

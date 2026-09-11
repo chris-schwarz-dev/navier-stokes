@@ -17,7 +17,7 @@ import sys
 import matplotlib.pyplot as plt
 
 # Categorical palette, fixed order (blue, orange, aqua, yellow, magenta,
-# green, violet, red) -- validated for colorblind-safe adjacent contrast.
+# green, violet, red), validated for colorblind safe adjacent contrast.
 # Assigned by version in this fixed order, never re-cycled by rank.
 CATEGORICAL_COLORS = [
     "#2a78d6", "#eb6834", "#1baf7a", "#eda100",

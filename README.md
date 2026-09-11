@@ -17,7 +17,7 @@ pulls in the other `.cu` files via `#include`).
 nvcc -o simulation simulation.cu
 ```
 
-Runs whatever is active at the bottom of `main()` in `simulation.cu` --
+Runs whatever is active at the bottom of `main()` in `simulation.cu`,
 by default the Jacobi-block-size `Benchamark(...)` run, which writes
 timing results to a `.dat` file (`w=<width>_h=<height>_N=<updates>.dat`,
 one `block_size seconds` line per grid size tested). The commented-out
@@ -32,11 +32,11 @@ nvcc -DLIVE_VIEW -o simulation simulation.cu -lGLEW -lglfw -lGL
 ```
 
 Opens a window and renders the dye field directly, step by step, via
-OpenGL -- no `.dat` files, no notebook step needed to see the result.
-The window title shows the current step count and steps/sec. Press
-`Esc` or close the window to stop the simulation.
+OpenGL, with no `.dat` files and no notebook step needed to see the
+result. The window title shows the current step count and steps/sec.
+Press `Esc` or close the window to stop the simulation.
 
-This path only touches `main()`'s I/O -- the physics
+This path only touches `main()`'s I/O. The physics
 (`simulation_update_step` in `kernels.cu`) is identical between both
 builds.
 
@@ -45,14 +45,14 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 
 ## Files
 
-- `simulation.cu` -- `main()`, driver loop, scene setup
-- `simulation_types.cu` -- GPU buffer allocation
-- `fields.cu` -- named scene initializers (sphere, tube flow, TUM logo, ...)
-- `boundary.cu` -- boundary-mask kernels and boundary I/O
-- `skalar_fields.cu` / `vector_fields.cu` -- scalar/vector field init kernels
-- `kernels.cu` -- advection, diffusion, buoyancy, pressure projection
-- `helpers.cu` -- file I/O and benchmarking
-- `renderer.cu` -- live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
+- `simulation.cu`: `main()`, driver loop, scene setup
+- `simulation_types.cu`: GPU buffer allocation
+- `fields.cu`: named scene initializers (sphere, tube flow, TUM logo, and so on)
+- `boundary.cu`: boundary-mask kernels and boundary I/O
+- `skalar_fields.cu` / `vector_fields.cu`: scalar/vector field init kernels
+- `kernels.cu`: advection, diffusion, buoyancy, pressure projection
+- `helpers.cu`: file I/O and benchmarking
+- `renderer.cu`: live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
 
 ## Benchmarking across versions
 
