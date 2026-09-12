@@ -73,6 +73,16 @@ int main(){
     float* T_a;
     cudaMalloc(&T_a, sizeof(float));
 
+    // Allocated once and reused for every simulation_update_step call
+    // below (once per frame in the live viewer), instead of letting
+    // that function cudaMalloc/cudaFree them on every single step (see
+    // PERFORMANCE_IDEAS.md, item 1).
+    float* T_avg;
+    cudaMalloc(&T_avg, sizeof(float));
+    int* d_dif;
+    cudaMalloc(&d_dif, sizeof(int));
+    int* h_dif = (int*)malloc(sizeof(int));
+
     //float stabilität = vis*dt/(dx*dx)<0.25?;
 
 
@@ -202,7 +212,8 @@ int main(){
                                 vis, active_bouyancy, vmax, dt, dx, N, epsilon,
                                 pitch_skalar, pitch_vector, pitch_boundary,
                                 width, height,
-                                grid, block);
+                                grid, block,
+                                T_avg, d_dif, h_dif);
             // dye_field/dye_field_2 (and u_field/u_field_2, pressure_field/
             // pressure_field_2) are passed by reference above, so
             // simulation_update_step already left them pointing at the
@@ -282,8 +293,9 @@ int main(){
                             div_field, 
                             vis, bouyancy, vmax, dt, dx, N, epsilon,
                             pitch_skalar, pitch_vector, pitch_boundary,
-                            width, height, 
-                            grid, block);
+                            width, height,
+                            grid, block,
+                            T_avg, d_dif, h_dif);
         std::swap(dye_field, dye_field_2);
 
     }
@@ -317,6 +329,10 @@ int main(){
 
 
 
+
+    free(h_dif);
+    cudaFree(d_dif);
+    cudaFree(T_avg);
 
     cudaFree(logo);
     cudaFree(dye_field);

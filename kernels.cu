@@ -370,29 +370,27 @@ __global__ void calc_pressure(float* p, float* p2, float* divergence, size_t pit
 // reference parameters, every swap here directly updates the caller's
 // own variables, so the caller is always left pointing at the correct,
 // current buffer regardless of how many iterations any loop took.
+// T_avg, d_dif, and h_dif are allocated once by the caller and passed
+// in, rather than cudaMalloc'd/cudaFree'd (and malloc'd/free'd) here on
+// every single call. cudaMalloc/cudaFree are synchronizing driver
+// calls; doing them on every simulation step, once per rendered frame
+// in the live viewer, added GPU/driver overhead for nothing, since
+// these buffers are the same fixed size (one float, one int) on every
+// call regardless of grid resolution.
 void simulation_update_step(float*& dye, float*& dye2,
                 float2*& u, float2*& u2,
                 char* boundary,
                 float*& p, float*& p2,
                 float* T, float* T_a,
-                float2* force, float2* bouyancy_force, float2* gradient, 
-                float* divergence, 
-                float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon, 
-                size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, 
-                int width, int height, 
-                dim3 grid, dim3 block){
-    
+                float2* force, float2* bouyancy_force, float2* gradient,
+                float* divergence,
+                float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon,
+                size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary,
+                int width, int height,
+                dim3 grid, dim3 block,
+                float* T_avg, int* d_dif, int* h_dif){
 
-
-    int* h_dif=(int*)malloc(sizeof(int));
-
-    float* T_avg;
-    cudaMalloc(&T_avg, sizeof(float));
     cudaMemset(T_avg, 0, sizeof(float));
-
-    int* d_dif;
-    cudaMalloc(&d_dif, sizeof *d_dif);
-    
 
     compute_sum<<<grid, block>>>(T, T_avg, pitch_skalar, width, height);
     simple_bouyancy_2<<<grid, block>>>(T, bouyancy_force,  dt, bouyancy, 0.001f, T_avg, pitch_skalar, pitch_vector, width, height);
@@ -469,12 +467,6 @@ void simulation_update_step(float*& dye, float*& dye2,
     // and the actual advected result would be discarded as scratch on
     // the next call.
     std::swap(dye, dye2);
-
-
-
-    free(h_dif);
-    cudaFree(d_dif);
-    cudaFree(T_avg);
 }
 
 

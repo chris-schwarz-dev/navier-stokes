@@ -148,17 +148,26 @@ void save_gpu_pitched_array_to_file_2(const float* d_data, int iter, int grid, f
 
 
 void Benchamark(int N_updates, int* grid_sizes,  int num,
-                float* dye, float* dye2, 
-                float2* u, float2* u2, 
-                char* boundary, 
-                float* p, float* p2, 
-                float* T, float* T_a, 
-                float2* force, float2* bouyancy_force, float2* gradient, 
-                float* divergence, 
-                float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon, 
-                size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, 
+                float* dye, float* dye2,
+                float2* u, float2* u2,
+                char* boundary,
+                float* p, float* p2,
+                float* T, float* T_a,
+                float2* force, float2* bouyancy_force, float2* gradient,
+                float* divergence,
+                float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon,
+                size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary,
                 int width, int height){
-    
+
+    // Allocated once and reused for every simulation_update_step call
+    // below, instead of letting that function cudaMalloc/cudaFree them
+    // on every single step (see PERFORMANCE_IDEAS.md, item 1).
+    float* T_avg;
+    cudaMalloc(&T_avg, sizeof(float));
+    int* d_dif;
+    cudaMalloc(&d_dif, sizeof(int));
+    int* h_dif = (int*)malloc(sizeof(int));
+
     std::string filename = "w=" + std::to_string(width) +
                            "_h=" + std::to_string(height) +
                            "_N=" + std::to_string(N_updates) + ".dat";
@@ -189,7 +198,8 @@ void Benchamark(int N_updates, int* grid_sizes,  int num,
                                    vis, bouyancy, vmax, dt, dx, N, epsilon,
                                    pitch_skalar, pitch_vector, pitch_boundary,
                                    width, height,
-                                   grid2, block2);
+                                   grid2, block2,
+                                   T_avg, d_dif, h_dif);
             //save_gpu_pitched_array_to_file_2(dye, i, grid_sizes[k], dt, pitch_skalar,  width, height);
             // dye/dye2 (and u/u2, p/p2) are passed by reference above, so
             // simulation_update_step already left them pointing at the
@@ -208,6 +218,10 @@ void Benchamark(int N_updates, int* grid_sizes,  int num,
     }
 
     out.close();
+
+    free(h_dif);
+    cudaFree(d_dif);
+    cudaFree(T_avg);
 }
 
 

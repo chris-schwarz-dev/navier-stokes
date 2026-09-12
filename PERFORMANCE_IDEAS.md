@@ -1,0 +1,98 @@
+# Performance improvement ideas
+
+Notes from a pass over the solver looking for ways to speed up the
+simulation, ranked roughly by expected impact. Grounded in the code as
+of `live_sim` (commit 58bb8f0). Checked items have been applied.
+
+Each applied item is tagged as a checkpoint (alongside `v0-initial` and
+`v1-live-view`) so it can be benchmarked against earlier and later
+versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
+`scripts/plot_benchmark_comparison.py` (see README.md).
+
+- [x] **1. Stop allocating/freeing GPU memory every step.**
+  `simulation_update_step` (`kernels.cu`) called `cudaMalloc`/`cudaFree`
+  for `T_avg` and `d_dif`, and `malloc`/`free` for `h_dif`, on every
+  single call, i.e. every frame in the live viewer and every iteration
+  of the benchmark loop. `cudaMalloc`/`cudaFree` are synchronizing
+  driver calls; doing them dozens of times a second is pure waste since
+  these buffers are the same fixed size (one float, one int) on every
+  call regardless of grid resolution. Fixed by allocating them once in
+  the caller and passing them in. Tagged `v2-no-per-step-alloc`.
+
+- [ ] **2. Remove the per-iteration convergence check in the Jacobi
+  loops.** The velocity-diffusion loop and dye-diffusion loop in
+  `simulation_update_step` each iteration: run the diffusion kernel,
+  then run a full-grid `differences`/`vec_differences` kernel, a
+  `cudaMemset`, and a blocking `cudaMemcpy` device-to-host to check
+  `h_dif`. That is a full GPU pipeline drain and CPU/GPU sync point on
+  every one of up to `N` (20) iterations, twice per step. On a
+  1024x1024 grid the actual kernel work per iteration is small relative
+  to this sync overhead, so this is likely the largest remaining cost
+  in the step. Either drop the check and always run the fixed `N`, or
+  check only every few iterations, or use `cudaMemcpyAsync` plus an
+  event/pinned flag so the CPU doesn't stall the stream. Note the
+  pressure Jacobi loop (`calc_pressure` in `kernels.cu`) has no early
+  exit at all already, it always runs the full `N` passes.
+
+- [ ] **3. Fix the row-by-row host<->device copies.** The render loop
+  and boundary upload in `simulation.cu` (`main()`) each copy a field
+  with a `for` loop of `height` (1024) separate `cudaMemcpy` calls
+  instead of one `cudaMemcpy2D`. Each `cudaMemcpy` has fixed API/launch
+  overhead, so this is ~1024x more driver calls than needed. Replace
+  with a single `cudaMemcpy2D(...)` call, the way
+  `init_tum_logo_skalar_field` in `skalar_fields.cu` already does it
+  correctly.
+
+- [ ] **4. Skip the host round-trip for rendering entirely.** Every
+  frame: GPU dye field -> host buffer -> `glTexSubImage2D` upload back
+  to GPU. A CUDA-OpenGL interop texture/PBO
+  (`cudaGraphicsGLRegisterImage`/`cudaGraphicsMapResources`) would let a
+  kernel write the colormapped result directly into the GL texture,
+  eliminating the PCIe transfer and the CPU copy loop from item 3.
+  Bigger change than the others here, but removes the largest per-frame
+  cost in the live viewer path.
+
+- [ ] **5. Faster pressure solve.** Plain Jacobi (`calc_pressure` in
+  `kernels.cu`) converges slowly, which is why `N` (20) fixed
+  iterations are needed with no early exit. Red-Black Gauss-Seidel
+  (same kernel structure, two passes over alternating checkerboard
+  cells reading/writing in place) roughly doubles the convergence rate
+  per iteration for the same memory traffic. A conjugate-gradient or
+  multigrid solver would do better still, but is a bigger rewrite.
+
+- [ ] **6. Replace the `compute_sum` atomic reduction.** `compute_sum`
+  in `kernels.cu` has every thread `atomicAdd` into one global float,
+  i.e. ~1M-way contention on a single memory location every step. Use a
+  block-level shared-memory reduction (or `cub::DeviceReduce::Sum`)
+  instead.
+
+- [ ] **7. Shared-memory tiling for the stencil kernels.**
+  `vel_diffusion_implicit`, `skalar_diffusion_implicit`,
+  `calc_pressure`, `calc_gradient`, `calc_divergence` (all in
+  `kernels.cu`) independently re-fetch each neighbor from global memory
+  with no reuse across threads in a block. Loading a tile plus a
+  1-cell halo into shared memory once per block would cut global memory
+  traffic for these memory-bound kernels.
+
+- [ ] **8. Texture memory for advection.** `advect_velocity` and
+  `advect_skalar` (`kernels.cu`) do manual bilinear interpolation from
+  global memory. Binding the source field as a CUDA texture object with
+  linear filtering lets the texture unit do that interpolation in
+  hardware and benefits from the texture cache.
+
+- [ ] **9. Reduce kernel-launch count.** A single
+  `simulation_update_step` call launches somewhere around 150-250
+  kernels once both Jacobi loops at `N` (20) each are counted with
+  their boundary-update passes. At this grid size, launch overhead is
+  non-trivial relative to per-kernel work. After item 2 (which removes
+  the worst offenders), consider fusing small kernels, e.g. the
+  buoyancy computation and `add_force_buoyancy` into one kernel, or
+  folding boundary conditions directly into the main stencil kernels
+  via predication instead of a separate pass.
+
+- [ ] **10. Block size tuning.** The fixed `dim3 block(32, 32)` in
+  `simulation.cu` is the max thread count per block, which for
+  register-light, shared-memory-free kernels isn't necessarily optimal
+  for occupancy. Worth profiling with Nsight Compute against
+  alternatives like 32x8 or 16x16 once the above changes are in, since
+  the right answer depends on the final kernel shapes.
