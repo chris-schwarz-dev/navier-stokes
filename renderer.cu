@@ -103,13 +103,19 @@ void main() {
 // pale-yellow "fire" palette, which reads well for smoke/dye density.
 // Solid boundary cells (walls, sphere, TUM logo) are drawn as a flat
 // neutral gray on top of that, so obstacles are visible instead of
-// just showing whatever dye happens to be at that pixel.
+// just showing whatever dye happens to be at that pixel. u_boundary is
+// a usampler2D (an unsigned-integer sampler, see g_boundary_texture's
+// GL_R8UI format below) read as a raw byte, deliberately not a
+// normalized sampler2D: the boundary mask CUDA writes is 0 or 1, and a
+// *normalized* GL_R8 texture would sample that 1 back as 1.0/255.0
+// (about 0.004), far too small to ever pass a `> 0.5` float check, so
+// obstacles would never actually draw as boundary at all.
 const char* kFragmentShaderSrc = R"GLSL(
 #version 330 core
 in vec2 v_texcoord;
 out vec4 frag_color;
 uniform sampler2D u_field;
-uniform sampler2D u_boundary;
+uniform usampler2D u_boundary;
 uniform float u_max_value;
 uniform float u_gamma;
 
@@ -128,8 +134,8 @@ vec3 fire_colormap(float t) {
 }
 
 void main() {
-    float is_boundary = texture(u_boundary, v_texcoord).r;
-    if (is_boundary > 0.5) {
+    uint is_boundary = texture(u_boundary, v_texcoord).r;
+    if (is_boundary != 0u) {
         frag_color = vec4(0.55, 0.55, 0.60, 1.0);
         return;
     }
@@ -252,10 +258,15 @@ bool init_live_view(int width, int height, const char* title) {
     // color by the shader. One byte per pixel, 0 or 1. Uploaded only
     // when the boundary actually changes (scene load/reset), not every
     // frame, since it almost never changes between those events.
+    // GL_R8UI (an integer format, sampled with usampler2D in the
+    // shader) instead of the normalized GL_R8, so a raw byte value of
+    // 1 reads back in the shader as exactly 1, not 1.0/255.0, see the
+    // fragment shader's own comment for why that distinction matters
+    // here specifically.
     glGenTextures(1, &g_boundary_texture);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, width, height, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -283,7 +294,7 @@ GLFWwindow* live_view_window() {
 void update_boundary_overlay(const char* h_boundary, int width, int height) {
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_UNSIGNED_BYTE, h_boundary);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED_INTEGER, GL_UNSIGNED_BYTE, h_boundary);
 }
 
 // Resizes the window and both textures to a new simulation resolution.
@@ -325,7 +336,7 @@ void resize_live_view(int new_width, int new_height) {
 
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, new_width, new_height, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, new_width, new_height, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE, nullptr);
 
     glViewport(0, 0, new_width, new_height);
 
