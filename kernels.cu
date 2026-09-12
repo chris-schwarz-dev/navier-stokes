@@ -158,13 +158,45 @@ __global__ void calc_divergence(float2* u, float* result, char* boundary, float 
 
 
 
+// Sums dye/temperature over the whole grid into *d_sum (caller must
+// cudaMemset it to 0 first). Every thread used to atomicAdd its own
+// value straight into *d_sum directly, i.e. up to width*height
+// (roughly a million, at the default 1024x1024) threads all
+// contending for the same single memory location every step. Instead,
+// each block first reduces its own threads' values into one partial
+// sum in shared memory (a standard tree reduction, halving the active
+// thread count each step), and only thread 0 of each block does one
+// atomicAdd with that partial sum, cutting the atomic contention from
+// one add per cell down to one add per block (grid.x*grid.y of them).
+// Assumes blockDim.x*blockDim.y is a power of two, true for every
+// block shape actually used in this project (dim3 block(32, 32) by
+// default, and the square power-of-two sizes Benchamark in helpers.cu
+// tests). Needs blockDim.x*blockDim.y*sizeof(float) bytes of dynamic
+// shared memory, passed as the third <<<...>>> launch argument.
 __global__ void compute_sum(float* dye, float* d_sum, size_t pitch, int width, int height) {
+    extern __shared__ float sdata[];
+
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
+    int tid = threadIdx.y * blockDim.x + threadIdx.x;
+
+    float val = 0.0f;
     if (x < width && y < height) {
         float* row = (float*)((char*)dye + y * pitch);
-        float val = row[x];
-        atomicAdd(d_sum, val);
+        val = row[x];
+    }
+    sdata[tid] = val;
+    __syncthreads();
+
+    for (unsigned int stride = (blockDim.x * blockDim.y) / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            sdata[tid] += sdata[tid + stride];
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        atomicAdd(d_sum, sdata[0]);
     }
 }
 
@@ -409,7 +441,7 @@ void simulation_update_step(float*& dye, float*& dye2,
 
     cudaMemset(T_avg, 0, sizeof(float));
 
-    compute_sum<<<grid, block>>>(T, T_avg, pitch_skalar, width, height);
+    compute_sum<<<grid, block, block.x * block.y * sizeof(float)>>>(T, T_avg, pitch_skalar, width, height);
     simple_bouyancy_2<<<grid, block>>>(T, bouyancy_force,  dt, bouyancy, 0.001f, T_avg, pitch_skalar, pitch_vector, width, height);
     add_force_buoyancy<<<grid, block>>>(u, bouyancy_force, boundary, dt, vmax, pitch_vector, pitch_boundary, width, height);
 

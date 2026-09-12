@@ -100,11 +100,28 @@ versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
   pressure solution than Jacobi in the same `N` iterations. Tagged
   `v6-red-black-pressure`.
 
-- [ ] **6. Replace the `compute_sum` atomic reduction.** `compute_sum`
-  in `kernels.cu` has every thread `atomicAdd` into one global float,
-  i.e. ~1M-way contention on a single memory location every step. Use a
-  block-level shared-memory reduction (or `cub::DeviceReduce::Sum`)
-  instead.
+- [x] **6. Replace the `compute_sum` atomic reduction.** `compute_sum`
+  in `kernels.cu` had every thread `atomicAdd` into one global float,
+  i.e. up to ~1M threads (at the default 1024x1024) all contending for
+  a single memory location every step. Fixed with a block-level
+  shared-memory tree reduction: each block reduces its own threads'
+  values into one partial sum first, and only thread 0 of each block
+  does one `atomicAdd`, cutting the atomic contention from one add per
+  cell down to one add per block. Needs
+  `blockDim.x*blockDim.y*sizeof(float)` bytes of dynamic shared memory,
+  passed as the kernel's third `<<<...>>>` launch argument; assumes
+  `blockDim.x*blockDim.y` is a power of two, true for every block shape
+  actually used in this project.
+
+  Verified with a throwaway test harness (not committed, written to the
+  scratchpad directory this time): filled a 1024x1024 field with a
+  non-trivial pattern (so summation order actually matters), compared
+  the GPU reduction's result against a plain double-accumulator CPU sum
+  of the same data, for every block size Benchamark in `helpers.cu`
+  actually exercises (1x1 through 32x32). All matched to within ~1e-6
+  relative error, consistent with normal floating-point summation-order
+  noise for a million-element sum, not a bug. Tagged
+  `v7-block-reduction-sum`.
 
 - [ ] **7. Shared-memory tiling for the stencil kernels.**
   `vel_diffusion_implicit`, `skalar_diffusion_implicit`,
