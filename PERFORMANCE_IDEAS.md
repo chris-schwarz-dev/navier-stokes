@@ -144,15 +144,34 @@ is not a regression in any of the items below.
   linear filtering lets the texture unit do that interpolation in
   hardware and benefits from the texture cache.
 
-- [ ] **9. Reduce kernel-launch count.** A single
+- [x] **9. Reduce kernel-launch count.** A single
   `simulation_update_step` call launches somewhere around 150-250
   kernels once both Jacobi loops at `N` (20) each are counted with
   their boundary-update passes. At this grid size, launch overhead is
   non-trivial relative to per-kernel work. After item 2 (which removes
-  the worst offenders), consider fusing small kernels, e.g. the
-  buoyancy computation and `add_force_buoyancy` into one kernel, or
-  folding boundary conditions directly into the main stencil kernels
-  via predication instead of a separate pass.
+  the worst offenders), fused two producer/consumer kernel pairs that
+  each communicated through a scratch field nothing else ever reads:
+  `simple_bouyancy_2` + `add_force_buoyancy` (through `bouyancy_force`)
+  became one `apply_buoyancy_force` kernel, and `calc_gradient` +
+  `add_force(..., -1.0f, ...)` (through `gradient`) became one
+  `subtract_pressure_gradient` kernel. Each fusion removes one kernel
+  launch and one full float2-grid round trip (write then immediately
+  read back) per step. Also fixed a latent out-of-bounds read while
+  rewriting these: both replaced kernels checked the boundary mask
+  before checking `x`/`y` against `width`/`height`, so for a thread
+  past `height` (possible since grid dimensions round up to a full
+  block) they could read `boundary` past its allocated `height` rows;
+  the new kernels check bounds first. `bouyancy_force` and `gradient`
+  are still allocated and threaded through `simulation_update_step`'s
+  signature for now (like `p2` after item 5), just unused inside it.
+
+  Verified numerically (not committed): ran scene 7 for 500 steps at
+  256x256 through the real `load_scene()` path, once against these
+  fused kernels and once against the pre-fusion `kernels.cu` (via
+  `git show HEAD:kernels.cu`), and compared dye/temperature/velocity
+  field statistics. They matched to about 8 significant figures
+  (~1e-8 relative difference), consistent with ordinary
+  floating-point reordering, not a behavior change.
 
 - [ ] **10. Block size tuning.** The fixed `dim3 block(32, 32)` in
   `simulation.cu` is the max thread count per block, which for

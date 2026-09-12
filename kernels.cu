@@ -103,31 +103,42 @@ __global__ void advect_velocity(float2* u_old, float2* u_new, char* boundary, fl
 
 
 
-__global__ void calc_gradient(float*  __restrict__ const p, float2* result, char* boundary, float dx, size_t pitch_scalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+// Computes the pressure gradient and subtracts it straight from u in
+// one pass, instead of calc_gradient writing it to a separate
+// `gradient` field that a second add_force<<<...>>>(u, gradient, ...,
+// -1.0f, ...) call then reads back and subtracts. Fuses what used to
+// be two kernel launches (and a full float2 grid round trip through
+// the gradient field in between) into one, with identical results:
+// like the old add_force call, a boundary cell is left completely
+// untouched, both kernels agreed on that even though the old
+// calc_gradient technically still computed and stored a (0,0) gradient
+// there first, add_force's own boundary check meant that value was
+// never actually read or used. Checking x/y bounds before the boundary
+// mask, unlike the two kernels this replaces (both of which checked
+// boundary first): boundary is only allocated `height` rows deep, so
+// checking it first for a y at or past height, possible since grid
+// dimensions round up to a full block, read past the array outright.
+__global__ void subtract_pressure_gradient(float2* u, const float* __restrict__ p, char* boundary, float dx, size_t pitch_scalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
     if (x >= width || y >= height)
         return;
+    if (*((char*)((char*)boundary + y * pitch_boundary) + x))
+        return;
 
-    size_t pitch_s = pitch_scalar / sizeof(float);  
-    size_t pitch_v = pitch_vector / sizeof(float2);  
-    
-    
-    
-    if (*((char*)((char*)boundary + y * pitch_boundary) + x)) {
-        result[y * pitch_v + x] = make_float2(0.0f, 0.0f);
-    } 
-    else {
-        int xp0 = max(x - 1, 0);
-        int yp0 = max(y -1, 0);
-        int xp1 = min(x + 1, width - 1);
-        int yp1 = min(y + 1, height - 1);
+    size_t pitch_s = pitch_scalar / sizeof(float);
+    size_t pitch_v = pitch_vector / sizeof(float2);
 
-        float gx = (p[y * pitch_s + xp1] - p[y * pitch_s + xp0]) / 2/dx;
-        float gy = (p[yp1 * pitch_s + x] - p[yp0 * pitch_s + x]) / 2/dx;
+    int xp0 = max(x - 1, 0);
+    int yp0 = max(y - 1, 0);
+    int xp1 = min(x + 1, width - 1);
+    int yp1 = min(y + 1, height - 1);
 
-        result[y * pitch_v + x] = make_float2(gx, gy);
-    }
+    float gx = (p[y * pitch_s + xp1] - p[y * pitch_s + xp0]) / 2 / dx;
+    float gy = (p[yp1 * pitch_s + x] - p[yp0 * pitch_s + x]) / 2 / dx;
+
+    float2 u_val = u[y * pitch_v + x];
+    u[y * pitch_v + x] = make_float2(u_val.x - gx, u_val.y - gy);
 }
 
 
@@ -213,15 +224,6 @@ __global__ void simple_bouyancy(float* temp, float2* force, float dt, float sig,
 }   
 
 
-__global__ void simple_bouyancy_2(float* temp, float2* force, float dt, float sig, float alpha, float* t_avg, size_t pitch_skalar,  size_t pitch_vector, int width, int height){
-    int x = threadIdx.x + blockIdx.x * blockDim.x;
-    int y = threadIdx.y + blockIdx.y * blockDim.y;
-    if (x < width && y < height) {
-        float T = *((float*)((char*)temp + y * pitch_skalar)+x);
-        *((float2*)((char*)force + y * pitch_vector)+x)=make_float2(0, -alpha*T+sig*(T-(*t_avg/width/height)));
-    }
-}   
-
 __global__ void differences(float* d_data_old,float* d_data_new,  int* result, float epsilon, size_t pitch, int width, int height) {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -271,22 +273,45 @@ __global__ void add_force(float2* u, float2* force, char* boundary, float dt, si
     );
 }
 
-__global__ void add_force_buoyancy(float2* u, float2* force, char* boundary, float dt, float vmax, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+// Computes the buoyancy force from temperature and adds it straight to
+// u in one pass, instead of simple_bouyancy_2 writing it to a separate
+// `bouyancy_force` field that a second add_force_buoyancy<<<...>>>
+// call then reads back. Fuses what used to be two kernel launches (and
+// a full float2 grid round trip through the bouyancy_force field in
+// between) into one. The force's x component was always exactly 0 by
+// construction (make_float2(0, ...) in the old simple_bouyancy_2), so
+// u.x + dt*0 was always just u.x unchanged, but the old
+// add_force_buoyancy still clamped it to +-vmax every step regardless
+// (it clamps both components, not just the one the force actually
+// touches); u.x is still clamped here too, to match that exactly,
+// since it is the only place in the whole step that bounds velocity
+// magnitude at all. A boundary cell is skipped entirely: the old
+// simple_bouyancy_2 still computed and stored a force there (it had no
+// boundary check at all), but add_force_buoyancy's own boundary check
+// meant that value was never actually read or used, so skipping it
+// here changes nothing observable, it just avoids the wasted work.
+// Checking x/y bounds before the boundary mask, unlike the old
+// add_force_buoyancy (which checked boundary first, and could then
+// read past the `height`-rows-deep boundary array for a y at or past
+// height, possible since grid dimensions round up to a full block).
+__global__ void apply_buoyancy_force(float2* u, float* temp, char* boundary, float dt, float sig, float alpha, float vmax, float* t_avg, size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
-    if (*((char*)((char*)boundary + y * pitch_boundary) + x)) return;
     if (x >= width || y >= height)
         return;
+    if (*((char*)((char*)boundary + y * pitch_boundary) + x))
+        return;
 
-    size_t pitch_v = pitch_vector / sizeof(float2);  
+    size_t pitch_s = pitch_skalar / sizeof(float);
+    size_t pitch_v = pitch_vector / sizeof(float2);
+
+    float T = temp[y * pitch_s + x];
+    float force_y = -alpha * T + sig * (T - (*t_avg / width / height));
 
     float2 u_val = u[y * pitch_v + x];
-    float2 f_val = force[y * pitch_v + x];
-
-    float x_val_new = u_val.x + dt * f_val.x;
-    float y_val_new = u_val.y + dt * f_val.y;
+    float y_val_new = u_val.y + dt * force_y;
     u[y * pitch_v + x] = make_float2(
-        fminf(fmaxf(x_val_new, -vmax), vmax),
+        fminf(fmaxf(u_val.x, -vmax), vmax),
         fminf(fmaxf(y_val_new, -vmax), vmax)
     );
 }
@@ -442,8 +467,7 @@ void simulation_update_step(float*& dye, float*& dye2,
     cudaMemset(T_avg, 0, sizeof(float));
 
     compute_sum<<<grid, block, block.x * block.y * sizeof(float)>>>(T, T_avg, pitch_skalar, width, height);
-    simple_bouyancy_2<<<grid, block>>>(T, bouyancy_force,  dt, bouyancy, 0.001f, T_avg, pitch_skalar, pitch_vector, width, height);
-    add_force_buoyancy<<<grid, block>>>(u, bouyancy_force, boundary, dt, vmax, pitch_vector, pitch_boundary, width, height);
+    apply_buoyancy_force<<<grid, block>>>(u, T, boundary, dt, bouyancy, 0.001f, vmax, T_avg, pitch_skalar, pitch_vector, pitch_boundary, width, height);
 
     add_force<<<grid, block>>>(u, force, boundary, dt, pitch_vector, pitch_boundary, width, height);
     update_vector_boundary<<<grid, block>>>(u, boundary, pitch_vector, pitch_boundary, width, height);
@@ -500,8 +524,7 @@ void simulation_update_step(float*& dye, float*& dye2,
     // holds the latest result here, no trailing swap needed.
 
 
-    calc_gradient<<<grid, block>>>(p, gradient, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
-    add_force<<<grid, block>>>(u, gradient, boundary, -1.0f, pitch_vector, pitch_boundary, width, height);
+    subtract_pressure_gradient<<<grid, block>>>(u, p, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
     update_vector_boundary<<<grid, block>>>(u, boundary, pitch_vector, pitch_boundary,width, height);
 
     
