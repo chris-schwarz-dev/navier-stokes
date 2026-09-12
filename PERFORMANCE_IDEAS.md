@@ -265,3 +265,32 @@ is not a regression in any of the items below.
   Tagged `v14-block-size-16x16`.
 
 All 10 items are now done.
+
+## Post-completion follow-up
+
+- [x] **11. Skip the temperature pipeline for scenes that don't use
+  it.** User's observation: only one scene (7, the TUM logo heat
+  source) ever actually uses `temp_field`; every other scene diffuses
+  and advects a field that stays permanently 0, paying for a second
+  full N-iteration diffusion loop plus advection every step for
+  nothing observable. Fixed by gating that loop (and its texture-based
+  advection) behind `simulate_temperature` (`heat_source_value != 0.0f`,
+  the same signal `load_tum_logo_heat_source_scene` already sets), in
+  `simulation_update_step`. `compute_sum`/`apply_buoyancy_force`
+  themselves stay unconditional even though their result is also
+  always exactly 0 for those scenes: `apply_buoyancy_force` is the
+  *only* place in the whole step that clamps velocity to
+  `[-vmax, vmax]` (see its own comment), so gating it too silently
+  removed the simulation's only velocity bound for every non-heat
+  scene, not just a zero force. Caught this exactly the way it should
+  be caught: a first attempt that gated both was tested numerically
+  against the ungated version and scene 1's dye sum measurably
+  diverged over 300 steps (not floating-point noise, a real behavior
+  change); narrowing the gate to just the diffusion+advection loop
+  fixed it. Verified again after the fix: scene 1 (no heat source)
+  now matches the ungated version's dye sum **exactly**
+  (`9439292.532557` both), confirming the corrected gate changes
+  nothing observable; scene 7 (heat source) is unaffected (~8 sig
+  figs, normal fp reordering) and still simulates temperature fully.
+  About 12% faster for scene 1 at 1024x1024 (6.97 ms/step vs 7.92
+  ms/step over 300 steps). Tagged `v15-conditional-temperature`.

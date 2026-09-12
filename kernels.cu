@@ -658,8 +658,29 @@ void simulation_update_step(float*& dye, float*& dye2,
                 dim3 grid, dim3 block,
                 float* T_avg, int* d_dif, int* h_dif){
 
-    cudaMemset(T_avg, 0, sizeof(float));
+    // Only scene 7 (the TUM logo heat source) ever sets a nonzero
+    // heat_source_value; every other scene's temp_field sits at a
+    // permanent, never-touched 0, and a permanent 0 field diffuses and
+    // advects to 0 no matter how many times those kernels run on it.
+    // Used below to skip the expensive part of the temperature
+    // pipeline, the N-iteration diffusion loop plus its advection, for
+    // scenes that don't use it.
+    //
+    // compute_sum/apply_buoyancy_force themselves stay unconditional,
+    // even though the force they compute is also always exactly 0
+    // here (T all 0 makes both terms of apply_buoyancy_force's force_y
+    // vanish): apply_buoyancy_force is the only place in the whole
+    // step that clamps u to [-vmax, vmax] (see its own comment), so
+    // skipping it would have silently removed the simulation's only
+    // velocity bound for every scene that doesn't use temperature, not
+    // simply skipped a zero force. Confirmed by testing: gating this
+    // too let scene 1's velocity/dye diverge measurably from the
+    // ungated version over a few hundred steps, this pair is cheap
+    // enough (two single-pass kernels, not an N-iteration loop) that
+    // there is no real benefit to gating it anyway.
+    bool simulate_temperature = (heat_source_value != 0.0f);
 
+    cudaMemset(T_avg, 0, sizeof(float));
     compute_sum<<<grid, block, block.x * block.y * sizeof(float)>>>(T, T_avg, pitch_skalar, width, height);
     apply_buoyancy_force<<<grid, block>>>(u, T, boundary, dt, bouyancy, 0.001f, vmax, T_avg, pitch_skalar, pitch_vector, pitch_boundary, width, height);
 
@@ -759,58 +780,60 @@ void simulation_update_step(float*& dye, float*& dye2,
     std::swap(dye, dye2);
 
 
-    // Temperature diffusion: heat now spreads through the fluid the
-    // same way dye does, reusing skalar_diffusion_implicit directly (it
-    // is not actually dye-specific), insulated at ordinary solid
-    // boundaries exactly like dye is. Previously T was never diffused
-    // or advected at all, just set once at scene load and left frozen,
-    // so a "heat source" object only ever produced one static ring of
-    // warm cells that could never spread. heat_source_boundary marks
-    // the ring of fluid cells touching a designated heat-source object
-    // (see add_boundary_adjacent_heat, and how load_tum_logo_heat_source_scene
-    // in scene_registry.cu sets it up); re-applying it after every
-    // diffusion iteration pins those cells back to heat_source_value,
-    // so that object keeps acting as a fixed-temperature source feeding
-    // new heat into the fluid every step, instead of just holding
-    // whatever value diffusion left it with. Scenes without a heat
-    // source pass an all-zero heat_source_boundary and
-    // heat_source_value 0, which makes add_boundary_adjacent_heat a
-    // complete no-op (see its own comment), so T just diffuses toward a
-    // uniform 0 there, harmlessly.
-    float alpha_T = vis * dt / (dx * dx);
-    for (int i = 0; i < N; i++) {
-        skalar_diffusion_implicit<<<grid, block>>>(T, T2, boundary, alpha_T, pitch_skalar, pitch_boundary, width, height);
-        add_boundary_adjacent_heat<<<grid, block>>>(T2, heat_source_boundary, heat_source_value, pitch_skalar, pitch_boundary, width, height);
+    // Temperature diffusion: heat spreads through the fluid the same
+    // way dye does, reusing skalar_diffusion_implicit directly (it is
+    // not actually dye-specific), insulated at ordinary solid
+    // boundaries exactly like dye is. Before this existed at all, T was
+    // never diffused or advected, just set once at scene load and left
+    // frozen, so a "heat source" object only ever produced one static
+    // ring of warm cells that could never spread. heat_source_boundary
+    // marks the ring of fluid cells touching a designated heat-source
+    // object (see add_boundary_adjacent_heat, and how
+    // load_tum_logo_heat_source_scene in scene_registry.cu sets it up);
+    // re-applying it after every diffusion iteration pins those cells
+    // back to heat_source_value, so that object keeps acting as a
+    // fixed-temperature source feeding new heat into the fluid every
+    // step, instead of just holding whatever value diffusion left it
+    // with.
+    //
+    // Guarded by simulate_temperature (see its own comment above):
+    // skipped entirely for every scene that doesn't use it, since a
+    // permanent 0 field can only ever diffuse and advect to 0 anyway.
+    if (simulate_temperature) {
+        float alpha_T = vis * dt / (dx * dx);
+        for (int i = 0; i < N; i++) {
+            skalar_diffusion_implicit<<<grid, block>>>(T, T2, boundary, alpha_T, pitch_skalar, pitch_boundary, width, height);
+            add_boundary_adjacent_heat<<<grid, block>>>(T2, heat_source_boundary, heat_source_value, pitch_skalar, pitch_boundary, width, height);
+            std::swap(T, T2);
+
+            bool is_last = (i == N - 1);
+            if (!is_last && (i + 1) % CONVERGENCE_CHECK_INTERVAL != 0) {
+                continue;
+            }
+
+            cudaMemset(d_dif, 0, sizeof(int));
+            differences<<<grid, block>>>(T, T2, d_dif, epsilon, pitch_skalar, width, height);
+            cudaMemcpy(h_dif, d_dif, sizeof(int), cudaMemcpyDeviceToHost);
+            if (*h_dif == 0) {
+                break;
+            }
+        }
+        // T already holds the latest result here, same reasoning as the
+        // dye/velocity loops above.
+
+        // Temperature is also carried by the flow, not just diffused in
+        // place: this is what actually lets a heat source's warmth rise
+        // with the buoyant plume it drives, instead of just spreading
+        // outward from the source symmetrically in every direction.
+        // Reuses advect_skalar directly, exactly like dye's own advection
+        // just above; u here is this step's final, divergence-free
+        // velocity (already including this step's buoyancy force), so
+        // temperature and dye end up carried by the identical flow.
+        cudaTextureObject_t T_advect_tex = create_skalar_texture(T, pitch_skalar, width, height);
+        advect_skalar<<<grid, block>>>(u, T, T_advect_tex, T2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+        cudaDestroyTextureObject(T_advect_tex);
         std::swap(T, T2);
-
-        bool is_last = (i == N - 1);
-        if (!is_last && (i + 1) % CONVERGENCE_CHECK_INTERVAL != 0) {
-            continue;
-        }
-
-        cudaMemset(d_dif, 0, sizeof(int));
-        differences<<<grid, block>>>(T, T2, d_dif, epsilon, pitch_skalar, width, height);
-        cudaMemcpy(h_dif, d_dif, sizeof(int), cudaMemcpyDeviceToHost);
-        if (*h_dif == 0) {
-            break;
-        }
     }
-    // T already holds the latest result here, same reasoning as the
-    // dye/velocity loops above.
-
-
-    // Temperature is also carried by the flow, not just diffused in
-    // place: this is what actually lets a heat source's warmth rise
-    // with the buoyant plume it drives, instead of just spreading
-    // outward from the source symmetrically in every direction.
-    // Reuses advect_skalar directly, exactly like dye's own advection
-    // just above; u here is this step's final, divergence-free
-    // velocity (already including this step's buoyancy force), so
-    // temperature and dye end up carried by the identical flow.
-    cudaTextureObject_t T_advect_tex = create_skalar_texture(T, pitch_skalar, width, height);
-    advect_skalar<<<grid, block>>>(u, T, T_advect_tex, T2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
-    cudaDestroyTextureObject(T_advect_tex);
-    std::swap(T, T2);
 }
 
 
