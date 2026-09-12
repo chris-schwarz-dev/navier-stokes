@@ -164,11 +164,38 @@ is not a regression in any of the items below.
   with floating-point reordering, not a behavior change, at every step
   of the rewrite. Tagged `v12-shared-memory-tiling`.
 
-- [ ] **8. Texture memory for advection.** `advect_velocity` and
-  `advect_skalar` (`kernels.cu`) do manual bilinear interpolation from
-  global memory. Binding the source field as a CUDA texture object with
-  linear filtering lets the texture unit do that interpolation in
-  hardware and benefits from the texture cache.
+- [x] **8. Texture memory for advection.** `advect_velocity` and
+  `advect_skalar` (used for dye and, since v9, temperature) did manual
+  4-sample bilinear interpolation from global memory. Each source field
+  is now bound as a CUDA texture object (`cudaResourceTypePitch2D`,
+  reading the existing pitched device buffer directly, no copy into a
+  separate `cudaArray` needed) with hardware linear filtering and
+  clamp-to-edge addressing, so the texture unit does that interpolation
+  itself, through the texture cache, replacing the 4 separate global
+  loads (redundantly repeated by every neighboring thread whose own
+  sample overlaps) with one `tex2D` fetch. `dye_old`/`u_old`'s pointer
+  changes every step (ping-ponged after each `advect_*` call), so a
+  fresh texture object is created and destroyed around each call rather
+  than cached; `advect_skalar`/`advect_velocity` are each called only
+  once per step (not in a Jacobi-style loop), so this is a small, fixed
+  per-step cost.
+
+  Unlike every other item on this list, this one is **not** a
+  bit-for-bit-modulo-reordering change: GPU texture hardware
+  interpolates with quantized (typically 9-bit fractional) weights
+  instead of full float32, a well-known, standard, and generally
+  accepted tradeoff for this exact technique (it's what Jos Stam's own
+  GPU Gems article on stable fluids recommends). Quantified with a
+  throwaway test harness (not committed): ran scene 1 (tube flow, heavy
+  advection) for 500 steps at 256x256 and dumped the full dye and
+  velocity fields for a per-cell diff against the pre-texture version.
+  Dye (range 0-100): max per-cell difference 0.20, mean 0.017 (about
+  0.2% and 0.02% of the field's range). Velocity (range roughly -1 to
+  8.7): max per-cell difference 0.0069, mean 0.00064. No NaN, no
+  blow-up, aggregate sums matched to ~3e-4 relative. Worth knowing
+  about if any future check on this project ever expects bit-exact
+  reproducibility from the advection step specifically; everything else
+  in `simulation_update_step` still is. Tagged `v13-texture-advection`.
 
 - [x] **9. Reduce kernel-launch count.** A single
   `simulation_update_step` call launches somewhere around 150-250

@@ -1,12 +1,82 @@
-__global__ void advect_skalar(float2* u, float* dye_old, float* dye_new, char* boundary,  float dt, float dx, size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+// Creates a CUDA texture object bound directly to a pitched linear
+// device array, no copy into a separate cudaArray needed
+// (cudaResourceTypePitch2D reads the existing pitched buffer as-is),
+// with hardware bilinear filtering and clamp-to-edge addressing. This
+// is what lets advect_skalar/advect_velocity below replace their old
+// hand-written 4-sample bilinear blend with a single tex2D fetch: the
+// texture unit does that interpolation itself, in dedicated hardware,
+// through the texture cache, instead of 4 separate global memory loads
+// per thread that neighboring threads (whose own samples overlap)
+// would otherwise redundantly repeat.
+//
+// Coordinates are unnormalized pixel coordinates (not [0,1]); the
+// caller passes plain pixel coordinates offset by +0.5, since CUDA's
+// texture unit treats a texel's center as sitting at
+// integer-coordinate+0.5, not at the bare integer coordinate (without
+// that offset, sampling at an integer xt would land exactly between
+// two texels instead of on one, shifting every result by half a
+// pixel).
+//
+// dye_old/u_old's own pointer changes every step (they get swapped
+// with dye_new/u_new after each advect_*<<<...>>> call), so a fresh
+// texture object is created and destroyed around each single call
+// instead of being cached: cudaCreateTextureObject/
+// cudaDestroyTextureObject are cheap host-side calls, and
+// advect_skalar/advect_velocity are each called only once per step
+// (not in a Jacobi-style loop), so this adds a small, bounded, fixed
+// per-step cost in exchange for a real memory-bandwidth win in the
+// kernel itself.
+cudaTextureObject_t create_skalar_texture(float* data, size_t pitch, int width, int height) {
+    cudaResourceDesc res_desc = {};
+    res_desc.resType = cudaResourceTypePitch2D;
+    res_desc.res.pitch2D.devPtr = data;
+    res_desc.res.pitch2D.desc = cudaCreateChannelDesc<float>();
+    res_desc.res.pitch2D.width = width;
+    res_desc.res.pitch2D.height = height;
+    res_desc.res.pitch2D.pitchInBytes = pitch;
+
+    cudaTextureDesc tex_desc = {};
+    tex_desc.addressMode[0] = cudaAddressModeClamp;
+    tex_desc.addressMode[1] = cudaAddressModeClamp;
+    tex_desc.filterMode = cudaFilterModeLinear;
+    tex_desc.readMode = cudaReadModeElementType;
+    tex_desc.normalizedCoords = 0;
+
+    cudaTextureObject_t tex = 0;
+    cudaCreateTextureObject(&tex, &res_desc, &tex_desc, nullptr);
+    return tex;
+}
+
+cudaTextureObject_t create_vector_texture(float2* data, size_t pitch, int width, int height) {
+    cudaResourceDesc res_desc = {};
+    res_desc.resType = cudaResourceTypePitch2D;
+    res_desc.res.pitch2D.devPtr = data;
+    res_desc.res.pitch2D.desc = cudaCreateChannelDesc<float2>();
+    res_desc.res.pitch2D.width = width;
+    res_desc.res.pitch2D.height = height;
+    res_desc.res.pitch2D.pitchInBytes = pitch;
+
+    cudaTextureDesc tex_desc = {};
+    tex_desc.addressMode[0] = cudaAddressModeClamp;
+    tex_desc.addressMode[1] = cudaAddressModeClamp;
+    tex_desc.filterMode = cudaFilterModeLinear;
+    tex_desc.readMode = cudaReadModeElementType;
+    tex_desc.normalizedCoords = 0;
+
+    cudaTextureObject_t tex = 0;
+    cudaCreateTextureObject(&tex, &res_desc, &tex_desc, nullptr);
+    return tex;
+}
+
+__global__ void advect_skalar(float2* u, float* dye_old, cudaTextureObject_t dye_old_tex, float* dye_new, char* boundary,  float dt, float dx, size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
 
     if (x >= width || y >= height)
         return;
 
-    size_t pitch_f = pitch_skalar / sizeof(float);    
-    size_t pitch_v = pitch_vector / sizeof(float2);    
+    size_t pitch_f = pitch_skalar / sizeof(float);
+    size_t pitch_v = pitch_vector / sizeof(float2);
     size_t pitch_b = pitch_boundary / sizeof(char);
 
     if (boundary[y * pitch_b + x]) {
@@ -21,31 +91,12 @@ __global__ void advect_skalar(float2* u, float* dye_old, float* dye_new, char* b
     xt = fminf(fmaxf(xt, 0.0f), width - 1.001f);
     yt = fminf(fmaxf(yt, 0.0f), height - 1.001f);
 
-    int x0 = (int)xt;
-    int y0 = (int)yt;
-    int x1 = x0 + 1;
-    int y1 = y0 + 1;
-
-    float sx = xt - x0;
-    float sy = yt - y0;
-
-    float Q11 = dye_old[y0 * pitch_f + x0];
-    float Q21 = dye_old[y0 * pitch_f + x1];
-    float Q12 = dye_old[y1 * pitch_f + x0];
-    float Q22 = dye_old[y1 * pitch_f + x1];
-
-    float interp =
-        (1 - sx) * (1 - sy) * Q11 +
-        sx       * (1 - sy) * Q21 +
-        (1 - sx) * sy       * Q12 +
-        sx       * sy       * Q22;
-
-    dye_new[y * pitch_f + x] = interp;
+    dye_new[y * pitch_f + x] = tex2D<float>(dye_old_tex, xt + 0.5f, yt + 0.5f);
 }
 
 
 
-__global__ void advect_velocity(float2* u_old, float2* u_new, char* boundary, float dt, float dx, size_t pitch_vector, size_t pitch_boundary, int width, int height){
+__global__ void advect_velocity(float2* u_old, cudaTextureObject_t u_old_tex, float2* u_new, char* boundary, float dt, float dx, size_t pitch_vector, size_t pitch_boundary, int width, int height){
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
 
@@ -65,37 +116,12 @@ __global__ void advect_velocity(float2* u_old, float2* u_new, char* boundary, fl
         // index, so tx/ty always land in [0,1). Without this, a cell
         // whose trace-back lands outside the domain (a fast inflow at
         // the left edge, for example) gets a weight outside [0,1) and
-        // the bilinear formula below extrapolates instead of
+        // the bilinear fetch below extrapolates instead of
         // interpolating, corrupting velocity right at the edge.
         xt = fminf(fmaxf(xt, 0.0f), width - 1.001f);
         yt = fminf(fmaxf(yt, 0.0f), height - 1.001f);
 
-        int x1 = (int)xt;
-        int y1 = (int)yt;
-        int x2 = x1 + 1;
-        int y2 = y1 + 1;
-
-        float tx = xt - x1;
-        float ty = yt - y1;
-
-        
-        float2 Q11 = u_old[y1 * pitch_v + x1];
-        float2 Q21 = u_old[y1 * pitch_v + x2];
-        float2 Q12 = u_old[y2 * pitch_v + x1];
-        float2 Q22 = u_old[y2 * pitch_v + x2];
-
-        float2 interp;
-        interp.x = (1 - tx) * (1 - ty) * Q11.x +
-                   tx       * (1 - ty) * Q21.x +
-                   (1 - tx) * ty       * Q12.x +
-                   tx       * ty       * Q22.x;
-
-        interp.y = (1 - tx) * (1 - ty) * Q11.y +
-                   tx       * (1 - ty) * Q21.y +
-                   (1 - tx) * ty       * Q12.y +
-                   tx       * ty       * Q22.y;
-
-        u_new[y * pitch_v + x] = interp;
+        u_new[y * pitch_v + x] = tex2D<float2>(u_old_tex, xt + 0.5f, yt + 0.5f);
     }
 }
 
@@ -640,7 +666,9 @@ void simulation_update_step(float*& dye, float*& dye2,
     update_vector_boundary<<<grid, block>>>(u, boundary, pitch_vector, pitch_boundary, width, height);
 
 
-    advect_velocity<<<grid, block>>>(u, u2, boundary, dt, dx,  pitch_vector, pitch_boundary, width, height);
+    cudaTextureObject_t u_advect_tex = create_vector_texture(u, pitch_vector, width, height);
+    advect_velocity<<<grid, block>>>(u, u_advect_tex, u2, boundary, dt, dx,  pitch_vector, pitch_boundary, width, height);
+    cudaDestroyTextureObject(u_advect_tex);
     update_vector_boundary<<<grid, block>>>(u2, boundary, pitch_vector, pitch_boundary, width, height);
     std::swap(u, u2);
 
@@ -719,7 +747,9 @@ void simulation_update_step(float*& dye, float*& dye2,
     // velocity loop above.
 
 
-    advect_skalar<<<grid, block>>>(u, dye, dye2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    cudaTextureObject_t dye_advect_tex = create_skalar_texture(dye, pitch_skalar, width, height);
+    advect_skalar<<<grid, block>>>(u, dye, dye_advect_tex, dye2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    cudaDestroyTextureObject(dye_advect_tex);
     // advect_skalar reads dye (the diffused result above) and writes the
     // advected result into dye2, without this swap the caller would be
     // left holding the pre-advection, diffusion-only frame every step,
@@ -776,7 +806,9 @@ void simulation_update_step(float*& dye, float*& dye2,
     // just above; u here is this step's final, divergence-free
     // velocity (already including this step's buoyancy force), so
     // temperature and dye end up carried by the identical flow.
-    advect_skalar<<<grid, block>>>(u, T, T2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    cudaTextureObject_t T_advect_tex = create_skalar_texture(T, pitch_skalar, width, height);
+    advect_skalar<<<grid, block>>>(u, T, T_advect_tex, T2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    cudaDestroyTextureObject(T_advect_tex);
     std::swap(T, T2);
 }
 
