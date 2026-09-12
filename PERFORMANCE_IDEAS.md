@@ -130,13 +130,39 @@ is not a regression in any of the items below.
   noise for a million-element sum, not a bug. Tagged
   `v7-block-reduction-sum`.
 
-- [ ] **7. Shared-memory tiling for the stencil kernels.**
+- [x] **7. Shared-memory tiling for the stencil kernels.**
   `vel_diffusion_implicit`, `skalar_diffusion_implicit`,
-  `calc_pressure`, `calc_gradient`, `calc_divergence` (all in
-  `kernels.cu`) independently re-fetch each neighbor from global memory
-  with no reuse across threads in a block. Loading a tile plus a
-  1-cell halo into shared memory once per block would cut global memory
-  traffic for these memory-bound kernels.
+  `calc_pressure_rb`, `calc_divergence`, `subtract_pressure_gradient`
+  (all in `kernels.cu`) each independently re-fetched every neighbor
+  from global memory, with no reuse across threads in a block. Each now
+  loads a (blockDim.x+2) x (blockDim.y+2) tile of its own block's cells
+  plus a 1-cell halo into `__shared__` memory once, then reads all 4
+  neighbors from there instead. Sized for the largest block this
+  project ever launches (32x32); smaller blocks (Benchamark's smaller
+  test sizes) just use less of the tile. Halo loads clamp to
+  `[0, width-1]`/`[0, height-1]`, safe for any grid size including ones
+  not evenly divisible by the block size (the live viewer's grid-resize
+  control allows arbitrary dimensions). `calc_pressure_rb`'s tiling
+  needed its own reasoning since it updates its buffer in place across
+  two color passes; see its own comment for why loading every cell's
+  value into the shared tile regardless of color, before either pass
+  checks its own color, does not introduce any new race. Only the
+  float/float2 field data is tiled, not the boundary mask, to keep the
+  change smaller (see item 6's note on why that data is the dominant
+  bandwidth consumer). The boundary mask's own out-of-bounds-safety was
+  incidentally tightened along the way: `x`/`y` are now checked against
+  `width`/`height` before the boundary mask is read in every kernel
+  here, not after.
+
+  Verified numerically (not committed) after every single kernel was
+  changed, not just once at the end: ran scene 7 for 500 steps through
+  the real `load_scene()` path, at both a power-of-2 grid (256x256) and
+  a grid not evenly divisible by the block size (250x199, to exercise
+  the halo-clamping specifically), comparing dye/temperature/velocity/
+  pressure field statistics against the pre-tiling kernels each time.
+  All matched to about 7-8 significant figures throughout, consistent
+  with floating-point reordering, not a behavior change, at every step
+  of the rewrite. Tagged `v12-shared-memory-tiling`.
 
 - [ ] **8. Texture memory for advection.** `advect_velocity` and
   `advect_skalar` (`kernels.cu`) do manual bilinear interpolation from

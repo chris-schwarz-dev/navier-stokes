@@ -118,48 +118,105 @@ __global__ void advect_velocity(float2* u_old, float2* u_new, char* boundary, fl
 // boundary first): boundary is only allocated `height` rows deep, so
 // checking it first for a y at or past height, possible since grid
 // dimensions round up to a full block, read past the array outright.
+// Shared-memory tiled the same way as skalar_diffusion_implicit further
+// below (see its comment for the general approach). Unlike most of the
+// other tiled kernels, this one processes the whole grid, including
+// the outermost ring (only x>=width/y>=height is excluded, not the
+// stricter x<=0/x>=width-1 used elsewhere), clamping its neighbor
+// reads at that ring instead of skipping it; the tile's own halo loads
+// already clamp the same way, so a thread at the domain edge reading
+// tile[ty][tx-1] (say) gets exactly the same clamped-to-self value the
+// un-tiled xp0/xp1/yp0/yp1 clamping produced.
 __global__ void subtract_pressure_gradient(float2* u, const float* __restrict__ p, char* boundary, float dx, size_t pitch_scalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+    __shared__ float tile[34][34];
+
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
+    int tx = threadIdx.x + 1;
+    int ty = threadIdx.y + 1;
+
+    size_t pitch_s = pitch_scalar / sizeof(float);
+    size_t pitch_v = pitch_vector / sizeof(float2);
+    int cx = min(x, width - 1);
+    int cy = min(y, height - 1);
+
+    tile[ty][tx] = p[cy * pitch_s + cx];
+    if (threadIdx.x == 0) {
+        int lx = max(x - 1, 0);
+        tile[ty][0] = p[cy * pitch_s + lx];
+    }
+    if (threadIdx.x == blockDim.x - 1) {
+        int rx = min(x + 1, width - 1);
+        tile[ty][tx + 1] = p[cy * pitch_s + rx];
+    }
+    if (threadIdx.y == 0) {
+        int y_below = max(y - 1, 0);
+        tile[0][tx] = p[y_below * pitch_s + cx];
+    }
+    if (threadIdx.y == blockDim.y - 1) {
+        int y_above = min(y + 1, height - 1);
+        tile[ty + 1][tx] = p[y_above * pitch_s + cx];
+    }
+    __syncthreads();
+
     if (x >= width || y >= height)
         return;
     if (*((char*)((char*)boundary + y * pitch_boundary) + x))
         return;
 
-    size_t pitch_s = pitch_scalar / sizeof(float);
-    size_t pitch_v = pitch_vector / sizeof(float2);
-
-    int xp0 = max(x - 1, 0);
-    int yp0 = max(y - 1, 0);
-    int xp1 = min(x + 1, width - 1);
-    int yp1 = min(y + 1, height - 1);
-
-    float gx = (p[y * pitch_s + xp1] - p[y * pitch_s + xp0]) / 2 / dx;
-    float gy = (p[yp1 * pitch_s + x] - p[yp0 * pitch_s + x]) / 2 / dx;
+    float gx = (tile[ty][tx + 1] - tile[ty][tx - 1]) / 2 / dx;
+    float gy = (tile[ty + 1][tx] - tile[ty - 1][tx]) / 2 / dx;  // ty+1 is y+1, ty-1 is y-1
 
     float2 u_val = u[y * pitch_v + x];
     u[y * pitch_v + x] = make_float2(u_val.x - gx, u_val.y - gy);
 }
 
 
+// Shared-memory tiled the same way as skalar_diffusion_implicit above
+// (see its comment for the general approach).
 __global__ void calc_divergence(float2* u, float* result, char* boundary, float dx, size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary, int width, int height) {
+    __shared__ float2 tile[34][34];
+
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
+    int tx = threadIdx.x + 1;
+    int ty = threadIdx.y + 1;
+
+    size_t pitch_v = pitch_vector / sizeof(float2);
+    size_t pitch_s = pitch_skalar / sizeof(float);
+    int cx = min(x, width - 1);
+    int cy = min(y, height - 1);
+
+    tile[ty][tx] = u[cy * pitch_v + cx];
+    if (threadIdx.x == 0) {
+        int lx = max(x - 1, 0);
+        tile[ty][0] = u[cy * pitch_v + lx];
+    }
+    if (threadIdx.x == blockDim.x - 1) {
+        int rx = min(x + 1, width - 1);
+        tile[ty][tx + 1] = u[cy * pitch_v + rx];
+    }
+    if (threadIdx.y == 0) {
+        int y_below = max(y - 1, 0);
+        tile[0][tx] = u[y_below * pitch_v + cx];
+    }
+    if (threadIdx.y == blockDim.y - 1) {
+        int y_above = min(y + 1, height - 1);
+        tile[ty + 1][tx] = u[y_above * pitch_v + cx];
+    }
+    __syncthreads();
 
     if (x <= 0 || x >= width - 1 || y <= 0 || y >= height - 1)
         return;
-    
-    size_t pitch_v = pitch_vector / sizeof(float2); 
-    size_t pitch_s = pitch_skalar / sizeof(float);  
 
     if (*((char*)((char*)boundary + y * pitch_boundary) + x)){
         result[y * pitch_s + x] = 0.0f;
     }
     else{
-    float2 uL = u[y * pitch_v + (x - 1)];
-    float2 uR = u[y * pitch_v + (x + 1)];
-    float2 uB = u[(y - 1) * pitch_v + x];
-    float2 uT = u[(y + 1) * pitch_v + x];
+    float2 uL = tile[ty][tx - 1];
+    float2 uR = tile[ty][tx + 1];
+    float2 uB = tile[ty - 1][tx];  // y-1, see skalar_diffusion_implicit's comment
+    float2 uT = tile[ty + 1][tx];  // y+1
 
     float div = (uR.x - uL.x + uT.y - uB.y) / (2.0f * dx);
 
@@ -319,9 +376,54 @@ __global__ void apply_buoyancy_force(float2* u, float* temp, char* boundary, flo
 
 
 
+// Shared-memory tiled: each block loads its own (blockDim.x+2) x
+// (blockDim.y+2) tile of dye_old (its own cells plus a 1-cell halo)
+// into shared memory once, so the 4 neighbor reads below come from
+// shared memory instead of each being a separate global memory
+// transaction, redundantly repeated by every neighboring thread that
+// needs that same value. tile is sized for the largest block this
+// project ever launches (32x32, the default and also the hardware
+// max); a smaller block (e.g. one of Benchamark's smaller test sizes
+// in helpers.cu) just uses less of it. The boundary mask is still read
+// directly from global memory (unchanged), only the float field data
+// is tiled, since that is the dominant bandwidth consumer (4 bytes vs
+// 1) and keeping the boundary reads as-is keeps this change smaller.
 __global__ void skalar_diffusion_implicit( float* dye_old, float* dye_new, const char* boundary, float alpha, size_t pitch, size_t pitch_boundary,int width, int height ) {
+    __shared__ float tile[34][34];
+
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
+    int tx = threadIdx.x + 1;
+    int ty = threadIdx.y + 1;
+
+    // Clamped purely so these loads can never read outside the
+    // allocated array, safe for any grid size, including ones not
+    // evenly divisible by the block size (the live viewer's grid
+    // resize control allows arbitrary dimensions). A clamped value
+    // loaded on behalf of a thread whose real (x, y) turns out to be
+    // outside the domain is simply never read by anyone below, since
+    // no in-range neighbor would reference that tile slot.
+    int cx = min(x, width - 1);
+    int cy = min(y, height - 1);
+    float* row_c = (float*)((char*)dye_old + cy * pitch);
+    tile[ty][tx] = row_c[cx];
+    if (threadIdx.x == 0) {
+        int lx = max(x - 1, 0);
+        tile[ty][0] = row_c[lx];
+    }
+    if (threadIdx.x == blockDim.x - 1) {
+        int rx = min(x + 1, width - 1);
+        tile[ty][tx + 1] = row_c[rx];
+    }
+    if (threadIdx.y == 0) {
+        int y_below = max(y - 1, 0);
+        tile[0][tx] = ((float*)((char*)dye_old + y_below * pitch))[cx];
+    }
+    if (threadIdx.y == blockDim.y - 1) {
+        int y_above = min(y + 1, height - 1);
+        tile[ty + 1][tx] = ((float*)((char*)dye_old + y_above * pitch))[cx];
+    }
+    __syncthreads();
 
     if (x >= 1 && x < width - 1 && y >= 1 && y < height - 1) {
         const char* row_b = (char*)((char*)boundary + y * pitch_boundary);
@@ -330,16 +432,12 @@ __global__ void skalar_diffusion_implicit( float* dye_old, float* dye_new, const
 
         float* row_new = (float*)((char*)dye_new + y * pitch);
 
-        float* row_old  = (float*)((char*)dye_old + y * pitch);
-        float* row_up  = (float*)((char*)dye_old + (y+1) * pitch);
-        float* row_down  = (float*)((char*)dye_old + (y-1) * pitch);
-        
         if (row_b[x] != 0) {
-            row_new[x] = row_old[x];
+            row_new[x] = tile[ty][tx];
             return;
         }
 
-        float center = row_old[x];
+        float center = tile[ty][tx];
 
         // No-flux (insulating) wall condition: a solid neighbor
         // reflects the center cell's own value back instead of
@@ -349,37 +447,67 @@ __global__ void skalar_diffusion_implicit( float* dye_old, float* dye_new, const
         // obstacle diffused toward that free 0 each step, silently
         // absorbing dye into solid boundaries instead of keeping it in
         // the fluid.
-        float up     = row_b_up[x]   ? center : row_up[x];
-        float down   = row_b_down[x] ? center : row_down[x];
-        float left   = row_b[x - 1]  ? center : row_old[x - 1];
-        float right  = row_b[x + 1]  ? center : row_old[x + 1];
+        // tile[ty+1] is y+1 ("up" in this project's convention, e.g.
+        // row_up above), tile[ty-1] is y-1 ("down"); see the loop above.
+        float up     = row_b_up[x]   ? center : tile[ty + 1][tx];
+        float down   = row_b_down[x] ? center : tile[ty - 1][tx];
+        float left   = row_b[x - 1]  ? center : tile[ty][tx - 1];
+        float right  = row_b[x + 1]  ? center : tile[ty][tx + 1];
 
         row_new[x] = (center + alpha * (left + right + up + down)) / (1.0f + 4.0f * alpha);
     }
 }
 
+// Shared-memory tiled the same way as skalar_diffusion_implicit above
+// (see its comment for the general approach); tile holds float2 here
+// since this diffuses the velocity field, not a scalar one.
 __global__ void vel_diffusion_implicit(float2* u_old, float2* u_new, const char* boundary, float vis,float dt,float dx,size_t pitch_vec, size_t pitch_boundary, int width,int height) {
+    __shared__ float2 tile[34][34];
+
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
+    int tx = threadIdx.x + 1;
+    int ty = threadIdx.y + 1;
+
+    size_t pitch_f2 = pitch_vec / sizeof(float2);
+    int cx = min(x, width - 1);
+    int cy = min(y, height - 1);
+    float2* row_c = (float2*)((char*)u_old + cy * pitch_vec);
+    tile[ty][tx] = row_c[cx];
+    if (threadIdx.x == 0) {
+        int lx = max(x - 1, 0);
+        tile[ty][0] = row_c[lx];
+    }
+    if (threadIdx.x == blockDim.x - 1) {
+        int rx = min(x + 1, width - 1);
+        tile[ty][tx + 1] = row_c[rx];
+    }
+    if (threadIdx.y == 0) {
+        int y_below = max(y - 1, 0);
+        tile[0][tx] = ((float2*)((char*)u_old + y_below * pitch_vec))[cx];
+    }
+    if (threadIdx.y == blockDim.y - 1) {
+        int y_above = min(y + 1, height - 1);
+        tile[ty + 1][tx] = ((float2*)((char*)u_old + y_above * pitch_vec))[cx];
+    }
+    __syncthreads();
 
     if (x >= 1 && x < width - 1 && y >= 1 && y < height - 1) {
         const char* row_b = (char*)((char*)boundary + y * pitch_boundary);
         if (row_b[x]) {
             float2* row_new = (float2*)((char*)u_new + y * pitch_vec);
-            float2* row_old = (float2*)((char*)u_old + y * pitch_vec);
-            row_new[x] = row_old[x];
+            row_new[x] = tile[ty][tx];
             return;
         }
 
         float a = dt * vis / (dx * dx);
         float denom = 1.0f + 4.0f * a;
-        size_t pitch_f2 = pitch_vec / sizeof(float2);
 
-        float2 center = u_old[y * pitch_f2 + x];
-        float2 up     = u_old[(y + 1) * pitch_f2 + x];
-        float2 down   = u_old[(y - 1) * pitch_f2 + x];
-        float2 left   = u_old[y * pitch_f2 + x - 1];
-        float2 right  = u_old[y * pitch_f2 + x + 1];
+        float2 center = tile[ty][tx];
+        float2 up     = tile[ty + 1][tx];  // y+1, see skalar_diffusion_implicit's comment
+        float2 down   = tile[ty - 1][tx];  // y-1
+        float2 left   = tile[ty][tx - 1];
+        float2 right  = tile[ty][tx + 1];
 
         float2 result;
         result.x = (center.x + a * (left.x + right.x + up.x + down.x)) / denom;
@@ -409,19 +537,58 @@ __global__ void vel_diffusion_implicit(float2* u_old, float2* u_new, const char*
 // iteration as Jacobi, since the black half-sweep already sees this
 // same iteration's freshly updated red values instead of the previous
 // iteration's.
+// Shared-memory tiled the same way as skalar_diffusion_implicit above
+// (see its comment for the general approach). Every thread in the
+// block still loads its own cell (and, for border threads, a halo
+// cell) into the shared tile regardless of its own color, since an
+// inactive-color thread's cell may be exactly the neighbor an
+// adjacent active-color thread needs; only after the load and
+// __syncthreads() does a thread check its own color and bail out if it
+// is not the one this launch is updating. This does not add any new
+// race compared to the un-tiled version: every cell this launch writes
+// still only has opposite-color neighbors (true for any two
+// grid-adjacent cells in a checkerboard coloring), and this launch
+// never writes an opposite-color cell, so the shared snapshot of those
+// read-only neighbors, taken once at the start of this launch, can
+// never go stale during it, on this or any other block.
 __global__ void calc_pressure_rb(float* p, const float* divergence, float dx, size_t pitch_skalar, int width, int height, int color) {
+    __shared__ float tile[34][34];
+
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
+    int tx = threadIdx.x + 1;
+    int ty = threadIdx.y + 1;
+
+    size_t pitch_f = pitch_skalar / sizeof(float);
+    int cx = min(x, width - 1);
+    int cy = min(y, height - 1);
+
+    tile[ty][tx] = p[cy * pitch_f + cx];
+    if (threadIdx.x == 0) {
+        int lx = max(x - 1, 0);
+        tile[ty][0] = p[cy * pitch_f + lx];
+    }
+    if (threadIdx.x == blockDim.x - 1) {
+        int rx = min(x + 1, width - 1);
+        tile[ty][tx + 1] = p[cy * pitch_f + rx];
+    }
+    if (threadIdx.y == 0) {
+        int y_below = max(y - 1, 0);
+        tile[0][tx] = p[y_below * pitch_f + cx];
+    }
+    if (threadIdx.y == blockDim.y - 1) {
+        int y_above = min(y + 1, height - 1);
+        tile[ty + 1][tx] = p[y_above * pitch_f + cx];
+    }
+    __syncthreads();
 
     if (x <= 0 || y <= 0 || x >= width - 1 || y >= height - 1) return;
     if ((x + y) % 2 != color) return;
 
-    size_t pitch_f = pitch_skalar / sizeof(float);
-
-    float pL = p[y * pitch_f + (x - 1)];
-    float pR = p[y * pitch_f + (x + 1)];
-    float pT = p[(y + 1) * pitch_f + x];
-    float pB = p[(y - 1) * pitch_f + x];
+    float pL = tile[ty][tx - 1];
+    float pR = tile[ty][tx + 1];
+    float pT = tile[ty + 1][tx];  // y+1, see skalar_diffusion_implicit's comment
+    float pB = tile[ty - 1][tx];  // y-1
 
     float div = divergence[y * pitch_f + x];
 
