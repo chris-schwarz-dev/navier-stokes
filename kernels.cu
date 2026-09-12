@@ -555,9 +555,7 @@ void simulation_update_step(float*& dye, float*& dye2,
     // source pass an all-zero heat_source_boundary and
     // heat_source_value 0, which makes add_boundary_adjacent_heat a
     // complete no-op (see its own comment), so T just diffuses toward a
-    // uniform 0 there, harmlessly. Temperature is not advected by the
-    // flow (unlike dye and velocity): the user only asked for it to
-    // diffuse, and advecting it too is a natural follow-up if wanted.
+    // uniform 0 there, harmlessly.
     float alpha_T = vis * dt / (dx * dx);
     for (int i = 0; i < N; i++) {
         skalar_diffusion_implicit<<<grid, block>>>(T, T2, boundary, alpha_T, pitch_skalar, pitch_boundary, width, height);
@@ -578,6 +576,18 @@ void simulation_update_step(float*& dye, float*& dye2,
     }
     // T already holds the latest result here, same reasoning as the
     // dye/velocity loops above.
+
+
+    // Temperature is also carried by the flow, not just diffused in
+    // place: this is what actually lets a heat source's warmth rise
+    // with the buoyant plume it drives, instead of just spreading
+    // outward from the source symmetrically in every direction.
+    // Reuses advect_skalar directly, exactly like dye's own advection
+    // just above; u here is this step's final, divergence-free
+    // velocity (already including this step's buoyancy force), so
+    // temperature and dye end up carried by the identical flow.
+    advect_skalar<<<grid, block>>>(u, T, T2, boundary, dt, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
+    std::swap(T, T2);
 }
 
 
