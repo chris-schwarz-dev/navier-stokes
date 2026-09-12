@@ -56,6 +56,7 @@ bool g_dye_interop_available = false;
 bool g_paused = false;
 bool g_buoyancy_enabled = true;
 bool g_reset_requested = false;
+bool g_show_temperature = false;  // false: render dye (default); true: render temperature
 int  g_scene_request = -1;  // -1 means no pending request
 int  g_scene_delta = 0;     // +1 or -1 to step to the next/previous scene
 
@@ -73,6 +74,8 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
         g_reset_requested = true;
     } else if (key == GLFW_KEY_B) {
         g_buoyancy_enabled = !g_buoyancy_enabled;
+    } else if (key == GLFW_KEY_T) {
+        g_show_temperature = !g_show_temperature;
     } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         g_scene_request = key - GLFW_KEY_0;
     } else if (key == GLFW_KEY_RIGHT_BRACKET) {
@@ -339,6 +342,7 @@ bool live_view_should_close() {
 //   Space          pause or resume the simulation
 //   R              reset the current scene
 //   B              toggle buoyancy on or off
+//   T              toggle between dye and temperature view
 //   1-9            switch to that scene number
 bool live_view_paused() {
     return g_paused;
@@ -346,6 +350,10 @@ bool live_view_paused() {
 
 bool live_view_buoyancy_enabled() {
     return g_buoyancy_enabled;
+}
+
+bool live_view_show_temperature() {
+    return g_show_temperature;
 }
 
 // Returns true exactly once per key press, then clears the request.
@@ -371,15 +379,18 @@ int live_view_take_scene_delta() {
     return delta;
 }
 
-// Draws one frame of the dye field, read directly from device memory
-// (a pitched width*height float array, as allocated by cudaMallocPitch
-// in fields.cu) straight into the GL texture's own storage via
-// CUDA/GL interop, no host buffer and no PCIe round trip through the
-// CPU involved. `step` and steps/sec are shown in the window title,
-// along with `status` (scene name, paused, buoyancy state, and so on),
-// supplied by the caller since renderer.cu does not know about scenes.
-// max_value/gamma tune the colormap; defaults suit the ~100-unit dye
-// scenes set up in simulation_types.cu.
+// Draws one frame of a scalar field (dye or temperature, whichever the
+// caller passes, nothing here is dye-specific despite the name), read
+// directly from device memory (a pitched width*height float array, as
+// allocated by cudaMallocPitch in fields.cu) straight into the GL
+// texture's own storage via CUDA/GL interop, no host buffer and no
+// PCIe round trip through the CPU involved. `step` and steps/sec are
+// shown in the window title, along with `status` (scene name, paused,
+// buoyancy state, and so on), supplied by the caller since renderer.cu
+// does not know about scenes. max_value/gamma tune the colormap; the
+// defaults suit the ~100-unit dye scenes set up in simulation_types.cu,
+// the caller passes different ones for the temperature view since it
+// runs on a different scale (see main()'s render call).
 void render_dye_field(const float* d_dye, size_t pitch_skalar, int width, int height, int step, const char* status = "",
                        float max_value = 100.0f, float gamma = 0.5f) {
     // Bound up front: needed as the glTexSubImage2D target in the

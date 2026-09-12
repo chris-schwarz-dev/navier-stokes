@@ -70,9 +70,6 @@ int main(){
     int Ly=0.5*height;
     //dt
 
-    float* T_a;
-    cudaMalloc(&T_a, sizeof(float));
-
     // Allocated once and reused for every simulation_update_step call
     // below (once per frame in the live viewer), instead of letting
     // that function cudaMalloc/cudaFree them on every single step (see
@@ -161,7 +158,7 @@ int main(){
     update_boundary_overlay(h_output_boundary, width, height);
 
     std::cout << "Controls: 1-" << SCENE_COUNT << " switch scene, [ and ] step to previous/next scene, "
-              << "space pause or resume, r reset scene, b toggle buoyancy, esc quit.\n";
+              << "space pause or resume, r reset scene, b toggle buoyancy, t toggle temperature view, esc quit.\n";
 
     int step = 0;
     int current_scene = 1;  // matches the scene already set up above
@@ -175,6 +172,7 @@ int main(){
         SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
                           f_field, buoyancy_field, gradient_field,
                           pressure_field, pressure_field_2, div_field, temp_field,
+                          temp_field_2, heat_source_boundary, heat_source_value,
                           boundary, logo, scale,
                           pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
                           width, height, grid, block};
@@ -208,7 +206,7 @@ int main(){
                                 u_field, u_field_2,
                                 boundary,
                                 pressure_field, pressure_field_2,
-                                temp_field, T_a,
+                                temp_field, temp_field_2, heat_source_boundary, heat_source_value,
                                 f_field, buoyancy_field, gradient_field,
                                 div_field,
                                 vis, active_bouyancy, vmax, dt, dx, N, epsilon,
@@ -224,11 +222,24 @@ int main(){
         }
 
         char status[128];
-        snprintf(status, sizeof(status), "scene %d (%s)%s%s",
+        snprintf(status, sizeof(status), "scene %d (%s)%s%s%s",
                  current_scene, scene_name(current_scene),
                  live_view_paused() ? ", paused" : "",
-                 live_view_buoyancy_enabled() ? "" : ", buoyancy off");
-        render_dye_field(dye_field, pitch_skalar, width, height, step, status);
+                 live_view_buoyancy_enabled() ? "" : ", buoyancy off",
+                 live_view_show_temperature() ? ", temperature view" : "");
+        if (live_view_show_temperature()) {
+            // Temperature runs on a different scale than dye (up to
+            // heat_source_value at an active heat source, 0 with no
+            // heat source in the scene at all), so it needs its own
+            // max_value instead of dye's default ~100; floored at 1 so
+            // a scene with no heat source (heat_source_value 0) still
+            // renders as a sane all-zero field instead of a 0/0 in the
+            // colormap shader.
+            render_dye_field(temp_field, pitch_skalar, width, height, step, status,
+                              fmaxf(heat_source_value, 1.0f));
+        } else {
+            render_dye_field(dye_field, pitch_skalar, width, height, step, status);
+        }
 
         SimControls controls{dt, vis, vec.x, bouyancy, R, N, current_scene,
                               width, height, pending_width, pending_height};
@@ -240,6 +251,7 @@ int main(){
             SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
                               f_field, buoyancy_field, gradient_field,
                               pressure_field, pressure_field_2, div_field, temp_field,
+                              temp_field_2, heat_source_boundary, heat_source_value,
                               boundary, logo, scale,
                               pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
                               width, height, grid, block};
@@ -282,9 +294,9 @@ int main(){
         simulation_update_step(dye_field, dye_field_2, 
                             u_field, u_field_2, 
                             boundary, 
-                            pressure_field, pressure_field_2, 
-                            temp_field, T_a,
-                            f_field, buoyancy_field, gradient_field, 
+                            pressure_field, pressure_field_2,
+                            temp_field, temp_field_2, heat_source_boundary, heat_source_value,
+                            f_field, buoyancy_field, gradient_field,
                             div_field, 
                             vis, bouyancy, vmax, dt, dx, N, epsilon,
                             pitch_skalar, pitch_vector, pitch_boundary,
@@ -311,9 +323,9 @@ int main(){
                 dye_field, dye_field_2, 
                 u_field, u_field_2, 
                 boundary, 
-                pressure_field, pressure_field_2, 
-                temp_field, T_a,
-                f_field, buoyancy_field, gradient_field, 
+                pressure_field, pressure_field_2,
+                temp_field, temp_field_2, heat_source_boundary, heat_source_value,
+                f_field, buoyancy_field, gradient_field,
                 div_field, 
                 vis, bouyancy, vmax, dt, dx, N, epsilon,
                 pitch_skalar, pitch_vector, pitch_boundary,
@@ -335,6 +347,12 @@ int main(){
     cudaFree(pressure_field);
     cudaFree(pressure_field_2);
     cudaFree(div_field);
+    // temp_field itself was never freed here even before temp_field_2
+    // and heat_source_boundary existed, a pre-existing leak; freeing
+    // all three together now.
+    cudaFree(temp_field);
+    cudaFree(temp_field_2);
+    cudaFree(heat_source_boundary);
     cudaFree(boundary);
 
 

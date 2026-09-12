@@ -9,6 +9,13 @@ Each applied item is tagged as a checkpoint (alongside `v0-initial` and
 versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
 `scripts/plot_benchmark_comparison.py` (see README.md).
 
+Note for future comparisons: `v8-heat-source-diffusion` (between v7 and
+whatever comes next) is a correctness fix, not a perf item from this
+list, but it adds a real, unconditional temperature-diffusion Jacobi
+loop to every simulation_update_step call, for every scene (see its own
+commit message). A timing difference across that tag is expected and
+is not a regression in any of the items below.
+
 - [x] **1. Stop allocating/freeing GPU memory every step.**
   `simulation_update_step` (`kernels.cu`) called `cudaMalloc`/`cudaFree`
   for `T_avg` and `d_dif`, and `malloc`/`free` for `h_dif`, on every

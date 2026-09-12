@@ -24,6 +24,9 @@ struct SceneContext {
     float*& pressure2;
     float*& div_field;
     float*& temp_field;
+    float*& temp_field2;
+    char*& heat_source_boundary;
+    float& heat_source_value;
     char*& boundary;
     float* logo;
     float scale;
@@ -62,6 +65,7 @@ void reset_fields_to_default(SceneContext& c) {
     init_const_skalar_field<<<c.grid, c.block>>>(c.pressure2, 0, c.pitch_skalar, c.width, c.height);
     init_const_skalar_field<<<c.grid, c.block>>>(c.div_field, 0, c.pitch_skalar, c.width, c.height);
     init_const_skalar_field<<<c.grid, c.block>>>(c.temp_field, 0, c.pitch_skalar, c.width, c.height);
+    init_const_skalar_field<<<c.grid, c.block>>>(c.temp_field2, 0, c.pitch_skalar, c.width, c.height);
 
     init_empty_vector_field<<<c.grid, c.block>>>(c.u, c.pitch_vector, c.width, c.height);
     init_empty_vector_field<<<c.grid, c.block>>>(c.u2, c.pitch_vector, c.width, c.height);
@@ -70,6 +74,8 @@ void reset_fields_to_default(SceneContext& c) {
     init_empty_vector_field<<<c.grid, c.block>>>(c.gradient_field, c.pitch_vector, c.width, c.height);
 
     init_boundary<<<c.grid, c.block>>>(c.boundary, c.pitch_boundary, c.width, c.height);
+    cudaMemset(c.heat_source_boundary, 0, c.pitch_boundary * c.height);
+    c.heat_source_value = 0.0f;
 }
 
 void load_tum_logo_heat_source_scene(SceneContext& c);
@@ -121,25 +127,30 @@ void load_scene(SceneContext& c, int scene_id, int lines, float R, float2 vec) {
 
 // The TUM logo as a solid obstacle that heats the still fluid touching
 // it, driving buoyant convection with no imposed flow. Builds the
-// logo's outline into its own boundary mask (separate from c.boundary,
-// which already has the tube walls in it) purely so
+// logo's outline into c.heat_source_boundary (separate from
+// c.boundary, which already has the tube walls in it) purely so
 // add_boundary_adjacent_heat only sees the logo's own shape and does
 // not also heat the fluid touching the top/bottom walls.
+//
+// c.heat_source_boundary and c.heat_source_value are not just used
+// once here: simulation_update_step re-applies them every step (after
+// diffusing temperature) to keep pinning this ring of cells back to
+// heat_source_value, which is what makes the logo act as a genuine
+// persistent heat source instead of a one-time value that only ever
+// cools down.
 void load_tum_logo_heat_source_scene(SceneContext& c) {
     init_tum_logo_boundary<<<c.grid, c.block>>>(c.boundary, c.logo, c.scale, c.pitch_boundary, c.pitch_logo, c.width, c.height);
+    init_tum_logo_boundary<<<c.grid, c.block>>>(c.heat_source_boundary, c.logo, c.scale, c.pitch_boundary, c.pitch_logo, c.width, c.height);
+    c.heat_source_value = 300.0f;
 
-    char* logo_only_boundary;
-    cudaMalloc(&logo_only_boundary, c.pitch_boundary * c.height);
-    cudaMemset(logo_only_boundary, 0, c.pitch_boundary * c.height);
-    init_tum_logo_boundary<<<c.grid, c.block>>>(logo_only_boundary, c.logo, c.scale, c.pitch_boundary, c.pitch_logo, c.width, c.height);
-
-    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.temp_field, logo_only_boundary, 300.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
-    // Seed some dye in the same halo so the buoyant plume the heat
-    // drives is actually visible, dye is what gets rendered.
-    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.dye, logo_only_boundary, 80.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
-    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.dye2, logo_only_boundary, 80.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
-
-    cudaFree(logo_only_boundary);
+    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.temp_field, c.heat_source_boundary, c.heat_source_value, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
+    // Seed some dye in the same halo too, so the buoyant plume the heat
+    // drives is visible immediately rather than waiting for diffusion
+    // to spread the heat itself; the temperature field can also be
+    // viewed directly in the live viewer (t key), where this initial
+    // dye puff is not needed to see the effect.
+    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.dye, c.heat_source_boundary, 80.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
+    add_boundary_adjacent_heat<<<c.grid, c.block>>>(c.dye2, c.heat_source_boundary, 80.0f, c.pitch_skalar, c.pitch_boundary, c.width, c.height);
 }
 
 void free_all_fields(SceneContext& c) {
@@ -149,6 +160,8 @@ void free_all_fields(SceneContext& c) {
     cudaFree(c.pressure2);
     cudaFree(c.div_field);
     cudaFree(c.temp_field);
+    cudaFree(c.temp_field2);
+    cudaFree(c.heat_source_boundary);
     cudaFree(c.boundary);
     cudaFree(c.u);
     cudaFree(c.u2);
@@ -167,8 +180,10 @@ void allocate_all_fields(SceneContext& c) {
     cudaMalloc(&c.pressure2, c.pitch_skalar * c.height);
     cudaMalloc(&c.div_field, c.pitch_skalar * c.height);
     cudaMalloc(&c.temp_field, c.pitch_skalar * c.height);
+    cudaMalloc(&c.temp_field2, c.pitch_skalar * c.height);
 
     cudaMallocPitch(&c.boundary, &c.pitch_boundary, c.width * sizeof(char), c.height);
+    cudaMalloc(&c.heat_source_boundary, c.pitch_boundary * c.height);
 
     cudaMallocPitch((void**)&c.u, &c.pitch_vector, c.width * sizeof(float2), c.height);
     cudaMallocPitch((void**)&c.u2, &c.pitch_vector, c.width * sizeof(float2), c.height);

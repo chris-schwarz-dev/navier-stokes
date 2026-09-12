@@ -410,7 +410,7 @@ __global__ void calc_pressure_rb(float* p, const float* divergence, float dx, si
 
 
 
-// dye, u, and p are taken by reference (not by value) together with
+// dye, u, p, and T are taken by reference (not by value) together with
 // their scratch buffers, because this function ping-pongs each pair
 // with std::swap an unpredictable, data-dependent number of times (the
 // Jacobi loops below can converge early). Swapping plain pointer
@@ -430,7 +430,7 @@ void simulation_update_step(float*& dye, float*& dye2,
                 float2*& u, float2*& u2,
                 char* boundary,
                 float*& p, float*& p2,
-                float* T, float* T_a,
+                float*& T, float*& T2, char* heat_source_boundary, float heat_source_value,
                 float2* force, float2* bouyancy_force, float2* gradient,
                 float* divergence,
                 float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon,
@@ -536,6 +536,48 @@ void simulation_update_step(float*& dye, float*& dye2,
     // and the actual advected result would be discarded as scratch on
     // the next call.
     std::swap(dye, dye2);
+
+
+    // Temperature diffusion: heat now spreads through the fluid the
+    // same way dye does, reusing skalar_diffusion_implicit directly (it
+    // is not actually dye-specific), insulated at ordinary solid
+    // boundaries exactly like dye is. Previously T was never diffused
+    // or advected at all, just set once at scene load and left frozen,
+    // so a "heat source" object only ever produced one static ring of
+    // warm cells that could never spread. heat_source_boundary marks
+    // the ring of fluid cells touching a designated heat-source object
+    // (see add_boundary_adjacent_heat, and how load_tum_logo_heat_source_scene
+    // in scene_registry.cu sets it up); re-applying it after every
+    // diffusion iteration pins those cells back to heat_source_value,
+    // so that object keeps acting as a fixed-temperature source feeding
+    // new heat into the fluid every step, instead of just holding
+    // whatever value diffusion left it with. Scenes without a heat
+    // source pass an all-zero heat_source_boundary and
+    // heat_source_value 0, which makes add_boundary_adjacent_heat a
+    // complete no-op (see its own comment), so T just diffuses toward a
+    // uniform 0 there, harmlessly. Temperature is not advected by the
+    // flow (unlike dye and velocity): the user only asked for it to
+    // diffuse, and advecting it too is a natural follow-up if wanted.
+    float alpha_T = vis * dt / (dx * dx);
+    for (int i = 0; i < N; i++) {
+        skalar_diffusion_implicit<<<grid, block>>>(T, T2, boundary, alpha_T, pitch_skalar, pitch_boundary, width, height);
+        add_boundary_adjacent_heat<<<grid, block>>>(T2, heat_source_boundary, heat_source_value, pitch_skalar, pitch_boundary, width, height);
+        std::swap(T, T2);
+
+        bool is_last = (i == N - 1);
+        if (!is_last && (i + 1) % CONVERGENCE_CHECK_INTERVAL != 0) {
+            continue;
+        }
+
+        cudaMemset(d_dif, 0, sizeof(int));
+        differences<<<grid, block>>>(T, T2, d_dif, epsilon, pitch_skalar, width, height);
+        cudaMemcpy(h_dif, d_dif, sizeof(int), cudaMemcpyDeviceToHost);
+        if (*h_dif == 0) {
+            break;
+        }
+    }
+    // T already holds the latest result here, same reasoning as the
+    // dye/velocity loops above.
 }
 
 
