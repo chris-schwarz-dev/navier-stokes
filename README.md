@@ -11,7 +11,9 @@ are supported as obstacles.
 ```
 src/            simulation source (single translation unit, see below)
 data/           input data files (currently just the TUM logo bitmap)
-scripts/        cross-version benchmarking tools
+cpu/            CPU reference implementation, for GPU-vs-CPU benchmarking
+scripts/        cross-version benchmarking and charting tools
+assets/         committed charts embedded in this README
 third_party/    vendored Dear ImGui
 build_live.sh   builds the live viewer (see below)
 ```
@@ -107,6 +109,72 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 - `third_party/imgui/`: vendored Dear ImGui (see its `LICENSE.txt`)
 - `build_live.sh`: builds the live viewer (compiles ImGui + `nvcc`, then links)
 - `PERFORMANCE_IDEAS.md`: tracked list of speed improvements applied to this project, with tagged benchmark checkpoints for each
+- `cpu/fluid_sim_cpu.cpp`: CPU reference implementation (single-threaded and OpenMP), for GPU-vs-CPU benchmarking, see `cpu/README.md`
+
+## Performance
+
+Every item in `PERFORMANCE_IDEAS.md` is measured, not assumed: each is
+tagged as a checkpoint (`v0-initial` through `v15-conditional-temperature`
+cover the 11 GPU speedups tracked there; `v16`/`v17` are unrelated
+project-structure/tooling changes with no kernel effect), so any two
+points in the project's history can be timed against each other with
+`scripts/benchmark_versions.sh` (below).
+
+![Per-step time across the tagged version history, v0-initial through v15-conditional-temperature, 1.6x faster with the block size held fixed](assets/version_history.png)
+
+Held at a single fixed block size (16x16) across every version, this
+isolates the effect of the kernel-code changes themselves from the
+block-size retuning in `v14` (see below): **1.6x** from `v0-initial` to
+`v15-conditional-temperature`, more modest than the sum of the
+individual item write-ups might suggest, because several items are
+correctness fixes that *add* work (`v8`/`v9`, temperature diffusion and
+advection) rather than pure speedups, and the Red-Black Gauss-Seidel
+pressure solve (`v6`) trades raw per-step speed for solution accuracy at
+the same fixed iteration count, not fewer iterations. Also visible
+honestly rather than smoothed over: `v12` (shared-memory tiling) and
+`v13` (texture-based advection) show a slight *regression* at this
+specific block size. That doesn't contradict `v14`'s own conclusion
+(16x16 beats 32x32 for the final, fully-tiled-and-textured kernels, see
+`PERFORMANCE_IDEAS.md` item 10) — it surfaces a real, separate
+interaction: `v12`'s shared-memory tile is a fixed-size array regardless
+of the actual block size in use, which wastes proportionally more
+shared memory per block at 16x16 than at its intended 32x32 max,
+something a per-item A/B test against whatever the default was *at the
+time* (32x32, for every item up to `v13`) would never surface.
+
+Accounting for the block-size retuning too (`v0-initial` at its own
+original default of 32x32, the value the project actually shipped with,
+vs. `v15-conditional-temperature` at its new default of 16x16): **1.7x**
+overall.
+
+![GPU vs CPU (serial and 16-thread OpenMP) time per simulation step at a 1024x1024 grid: GPU 7.3ms, CPU serial 208.1ms (28.3x slower), CPU OpenMP 77.3ms (10.5x slower)](assets/gpu_vs_cpu.png)
+
+The same algorithm also runs on the CPU (`cpu/fluid_sim_cpu.cpp`, see
+`cpu/README.md`), single-threaded or with OpenMP, as a reference point
+for how much the GPU itself is buying: at a 1024x1024 grid, this GPU is
+**~28x** faster than a single CPU core and **~10x** faster than 16 CPU
+threads together.
+
+Reproduce either chart:
+
+```
+python3 -m venv .venv && .venv/bin/pip install matplotlib   # PEP 668: a plain `pip install` is refused on most systems now
+
+BENCH_N_UPDATES=300 BENCH_BLOCK_SIZES="16" scripts/benchmark_versions.sh \
+    v0-initial v1-live-view v2-no-per-step-alloc v3-less-frequent-convergence-check \
+    v4-cudamemcpy2d v5-gl-interop-rendering v6-red-black-pressure v7-block-reduction-sum \
+    v8-heat-source-diffusion v9-heat-source-advection v10-boundary-visible v11-fused-kernels \
+    v12-shared-memory-tiling v13-texture-advection v14-block-size-16x16 v15-conditional-temperature
+.venv/bin/python3 scripts/plot_version_history.py --n 300
+
+g++ -O3 -o cpu/fluid_sim_cpu_serial cpu/fluid_sim_cpu.cpp
+g++ -O3 -fopenmp -o cpu/fluid_sim_cpu_omp cpu/fluid_sim_cpu.cpp
+./cpu/fluid_sim_cpu_serial 300 1024 1024
+./cpu/fluid_sim_cpu_omp 300 1024 1024
+# GPU ms/step: (seconds / 300 * 1000) from the v15-conditional-temperature
+# result the version-history run above already produced (block 16, N=300)
+.venv/bin/python3 scripts/plot_gpu_vs_cpu.py --gpu <ms> --cpu-serial <ms> --cpu-omp <ms> --threads 16
+```
 
 ## Benchmarking across versions
 
@@ -116,10 +184,17 @@ your working tree is untouched:
 
 ```
 scripts/benchmark_versions.sh v0-initial v1-live-view
-python3 scripts/plot_benchmark_comparison.py   # requires matplotlib: pip install matplotlib
+python3 scripts/plot_benchmark_comparison.py   # requires matplotlib, see the venv command above
 ```
 
 This overlays each version's block-size-vs-time results from
 `Benchamark()` into `benchmark_comparison.png`. Tag a commit whenever you
 want a comparison point: `git tag v2-my-change` (add `-m "..."` for an
 annotated tag) then include it in the command above.
+
+main()'s own hardcoded `Benchamark()` call (5000 updates x block sizes
+1,2,4,8,16,32) is impractically slow across many refs, particularly the
+smallest block sizes at the default 1024x1024 grid; set
+`BENCH_N_UPDATES`/`BENCH_BLOCK_SIZES` (see the reproduction commands
+above) to override it, patched only into each ref's isolated worktree
+copy before building, never into the actual tagged commit.

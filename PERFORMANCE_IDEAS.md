@@ -9,6 +9,11 @@ Each applied item is tagged as a checkpoint (alongside `v0-initial` and
 versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
 `scripts/plot_benchmark_comparison.py` (see README.md).
 
+See README.md's "Performance" section for the actual measured numbers
+across this whole tag history (not just claims per-item): a real,
+reproducible cross-version comparison chart plus a GPU-vs-CPU
+(`cpu/fluid_sim_cpu.cpp`) comparison, both committed under `assets/`.
+
 Note for future comparisons: `v8-heat-source-diffusion` (between v7 and
 whatever comes next) is a correctness fix, not a perf item from this
 list, but it adds a real, unconditional temperature-diffusion Jacobi

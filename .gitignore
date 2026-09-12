@@ -15,6 +15,9 @@ cpu/fluid_sim_cpu_omp
 
 # Generated images
 *.png
+# ...except committed, README-embedded charts (regenerate with
+# scripts/plot_version_history.py / scripts/plot_gpu_vs_cpu.py)
+!assets/*.png
 
 # Generated video/output
 *.mp4
@@ -24,6 +27,7 @@ cpu/fluid_sim_cpu_omp
 # Python/Jupyter
 __pycache__/
 .ipynb_checkpoints/
+.venv/
 
 # Common build directories
 build/
