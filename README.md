@@ -6,18 +6,32 @@ and a Jacobi-iteration pressure projection to keep the velocity field
 divergence-free. Solid boundaries (walls, a sphere, or the TUM logo)
 are supported as obstacles.
 
+## Project layout
+
+```
+src/            simulation source (single translation unit, see below)
+data/           input data files (currently just the TUM logo bitmap)
+scripts/        cross-version benchmarking tools
+third_party/    vendored Dear ImGui
+build_live.sh   builds the live viewer (see below)
+```
+
+Build from and run the resulting binary from the repo root: paths like
+`data/tum_logo_array.txt` are relative to the working directory the
+binary is run from, not to its own location.
+
 ## Building
 
-The simulation compiles as a single translation unit (`simulation.cu`
-pulls in the other `.cu` files via `#include`).
+The simulation compiles as a single translation unit (`src/simulation.cu`
+pulls in the other `.cu` files under `src/` via `#include`).
 
 ### Default build (file-saving / benchmark path)
 
 ```
-nvcc -o simulation simulation.cu
+nvcc -o simulation src/simulation.cu
 ```
 
-Runs whatever is active at the bottom of `main()` in `simulation.cu`,
+Runs whatever is active at the bottom of `main()` in `src/simulation.cu`,
 by default the Jacobi-block-size `Benchamark(...)` run, which writes
 timing results to a `.dat` file (`w=<width>_h=<height>_N=<updates>.dat`,
 one `block_size seconds` line per grid size tested). The commented-out
@@ -53,20 +67,24 @@ count, steps/sec, and scene status. Controls:
 | `Space` | pause or resume |
 | `R` | reset the current scene |
 | `B` | toggle buoyancy on or off |
+| `T` | toggle between the dye and temperature views |
 | `Esc` | quit |
 
 A "Simulation controls" panel (Dear ImGui) lets you adjust step size,
 viscosity, and Jacobi iteration count live, plus inflow speed, obstacle
 radius, or buoyancy strength when the active scene uses them, and the
 grid resolution (applies on demand via a button, since it reallocates
-every buffer). See `imgui_overlay.cpp`.
+every buffer). See `src/imgui_overlay.cpp`.
 
-Scenes are listed in `scene_registry.cu`, each wrapping one of the
-`init_*_sim` functions from `simulation_types.cu`.
+Scenes are listed in `src/scene_registry.cu`, each wrapping one of the
+`init_*_sim` functions from `src/simulation_types.cu`. Only scene 7 (the
+TUM logo heat source) drives any temperature/buoyancy simulation; every
+other scene skips that work entirely (see `PERFORMANCE_IDEAS.md` item
+11), so the temperature view only shows anything on that scene.
 
 This path only touches `main()`'s I/O and, for scene switching and
 resizing, which fields get (re)initialized. The physics
-(`simulation_update_step` in `kernels.cu`) is identical between both
+(`simulation_update_step` in `src/kernels.cu`) is identical between both
 builds.
 
 Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
@@ -75,18 +93,20 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 
 ## Files
 
-- `simulation.cu`: `main()`, driver loop, scene setup
-- `simulation_types.cu`: named scene initializers (sphere, tube flow, TUM logo, and so on)
-- `fields.cu`: GPU buffer allocation, spliced directly into `main()` via `#include`
-- `boundary.cu`: boundary-mask kernels and boundary I/O
-- `skalar_fields.cu` / `vector_fields.cu`: scalar/vector field init kernels
-- `kernels.cu`: advection, diffusion, buoyancy, pressure projection
-- `helpers.cu`: file I/O and benchmarking
-- `renderer.cu`: live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
-- `scene_registry.cu`: runtime scene switching and grid resize for the live viewer
-- `imgui_overlay.h` / `imgui_overlay.cpp`: the live parameter control panel
+- `src/simulation.cu`: `main()`, driver loop, scene setup
+- `src/simulation_types.cu`: named scene initializers (sphere, tube flow, TUM logo, and so on)
+- `src/fields.cu`: GPU buffer allocation, spliced directly into `main()` via `#include`
+- `src/boundary.cu`: boundary-mask kernels and boundary I/O
+- `src/skalar_fields.cu` / `src/vector_fields.cu`: scalar/vector field init kernels
+- `src/kernels.cu`: advection, diffusion, buoyancy, pressure projection
+- `src/helpers.cu`: file I/O and benchmarking
+- `src/renderer.cu`: live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
+- `src/scene_registry.cu`: runtime scene switching and grid resize for the live viewer
+- `src/imgui_overlay.h` / `src/imgui_overlay.cpp`: the live parameter control panel
+- `data/tum_logo_array.txt`: TUM logo bitmap, loaded at a fixed 840x490 resolution
 - `third_party/imgui/`: vendored Dear ImGui (see its `LICENSE.txt`)
 - `build_live.sh`: builds the live viewer (compiles ImGui + `nvcc`, then links)
+- `PERFORMANCE_IDEAS.md`: tracked list of speed improvements applied to this project, with tagged benchmark checkpoints for each
 
 ## Benchmarking across versions
 

@@ -102,7 +102,10 @@ __global__ void init_spherical_skalar_field(float* data, size_t pitch, int width
 }
 
 void init_tum_logo_skalar_field(float* data, size_t pitch, int width, int height) {
-    FILE* file = fopen("tum_logo_array.txt", "r");
+    // Path is relative to the working directory the binary is run
+    // from (the repo root, by convention: see README.md), not to this
+    // source file's own location under src/.
+    FILE* file = fopen("data/tum_logo_array.txt", "r");
     if (!file) {
         perror("Datei konnte nicht geöffnet werden");
         return;
@@ -136,7 +139,9 @@ void init_tum_logo_skalar_field(float* data, size_t pitch, int width, int height
 }
 
 void get_logo(float* data, size_t pitch, int lw, int lh) {
-    FILE* file = fopen("tum_logo_array.txt", "r");
+    // See init_tum_logo_skalar_field's comment above: relative to the
+    // working directory, not this source file's location.
+    FILE* file = fopen("data/tum_logo_array.txt", "r");
     float* h_data = (float*)malloc(lw * lh * sizeof(float));
     for (int i = 0; i < lw * lh; ++i) {
         int val;
