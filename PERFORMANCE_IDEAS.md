@@ -76,13 +76,29 @@ versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
   native Linux/Windows setup with working interop if one is available.
   Tagged `v5-gl-interop-rendering`.
 
-- [ ] **5. Faster pressure solve.** Plain Jacobi (`calc_pressure` in
-  `kernels.cu`) converges slowly, which is why `N` (20) fixed
-  iterations are needed with no early exit. Red-Black Gauss-Seidel
-  (same kernel structure, two passes over alternating checkerboard
-  cells reading/writing in place) roughly doubles the convergence rate
-  per iteration for the same memory traffic. A conjugate-gradient or
+- [x] **5. Faster pressure solve.** Plain Jacobi (`calc_pressure` in
+  `kernels.cu`) converged slowly, which is why `N` (20) fixed
+  iterations are needed with no early exit. Replaced with Red-Black
+  Gauss-Seidel (`calc_pressure_rb`): two passes per iteration over
+  alternating checkerboard cells ((x+y) even/odd), updating `p` in
+  place instead of ping-ponging between `p`/`p2` (safe without double
+  buffering since every cell's 4 neighbors in this 5-point stencil
+  always have the opposite color, so the two color passes never race).
+  Converges roughly twice as fast per iteration than Jacobi for the
+  same memory traffic, since the black pass already sees this same
+  iteration's freshly updated red values. A conjugate-gradient or
   multigrid solver would do better still, but is a bigger rewrite.
+
+  This changes core solver math (unlike items 1-4), so it was checked
+  numerically with a throwaway test harness (not committed): ran the
+  real scene setup for 400 steps at 256x256 and compared field
+  statistics against the previous Jacobi version run the same way. No
+  NaN/Inf either way; dye field stayed in the same bounded, physically
+  sensible range in both, and the dye/pressure sums tracked each other
+  closely (within ~2%) at every checkpoint, the small remaining
+  difference being expected since RBGS reaches a more converged
+  pressure solution than Jacobi in the same `N` iterations. Tagged
+  `v6-red-black-pressure`.
 
 - [ ] **6. Replace the `compute_sum` atomic reduction.** `compute_sum`
   in `kernels.cu` has every thread `atomicAdd` into one global float,

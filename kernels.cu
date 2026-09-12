@@ -336,18 +336,35 @@ __global__ void vel_diffusion_implicit(float2* u_old, float2* u_new, const char*
 
 
 
-__global__ void calc_pressure(float* p, float* p2, float* divergence, size_t pitch_skalar, float dx, int width, int height) {
+// Red-Black Gauss-Seidel pressure solve. Replaces the previous plain
+// Jacobi scheme, which read every neighbor from a separate "old"
+// buffer and wrote into a separate "new" buffer, converging slowly
+// since every cell only ever saw the previous iteration's values.
+//
+// Call once with color=0 (red: (x+y) even) and once with color=1
+// (black: (x+y) odd) per iteration, both operating on the same buffer
+// p in place, no second buffer needed. This is race-free without
+// double buffering because every cell's four neighbors in this 5-point
+// stencil always have the opposite color: the red half-sweep only ever
+// reads black cells (all untouched so far this iteration) and only
+// ever writes red cells, and vice versa for the black half-sweep run
+// right after it. It also converges roughly twice as fast per
+// iteration as Jacobi, since the black half-sweep already sees this
+// same iteration's freshly updated red values instead of the previous
+// iteration's.
+__global__ void calc_pressure_rb(float* p, const float* divergence, float dx, size_t pitch_skalar, int width, int height, int color) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
 
     if (x <= 0 || y <= 0 || x >= width - 1 || y >= height - 1) return;
+    if ((x + y) % 2 != color) return;
 
     size_t pitch_f = pitch_skalar / sizeof(float);
 
-    float pL = p2[y * pitch_f + (x - 1)];
-    float pR = p2[y * pitch_f + (x + 1)];
-    float pT = p2[(y + 1) * pitch_f + x];
-    float pB = p2[(y - 1) * pitch_f + x];
+    float pL = p[y * pitch_f + (x - 1)];
+    float pR = p[y * pitch_f + (x + 1)];
+    float pT = p[(y + 1) * pitch_f + x];
+    float pB = p[(y - 1) * pitch_f + x];
 
     float div = divergence[y * pitch_f + x];
 
@@ -441,17 +458,14 @@ void simulation_update_step(float*& dye, float*& dye2,
 
     calc_divergence<<<grid, block>>>(u, divergence, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
     for (int i=0; i<N; i++){
-        calc_pressure<<<grid, block>>>(p, p2, divergence, pitch_skalar, dx, width, height);
-        update_skalar_boundary_Neumann<<<grid, block>>>(p2, boundary, pitch_skalar, pitch_boundary, width, height);
-        std::swap(p, p2);
+        calc_pressure_rb<<<grid, block>>>(p, divergence, dx, pitch_skalar, width, height, 0);  // red
+        calc_pressure_rb<<<grid, block>>>(p, divergence, dx, pitch_skalar, width, height, 1);  // black
+        update_skalar_boundary_Neumann<<<grid, block>>>(p, boundary, pitch_skalar, pitch_boundary, width, height);
     }
-    // calc_pressure reads its old data from its second argument and
-    // writes the new value into its first argument, the opposite way
-    // round from the diffusion kernels above. So after the loop the
-    // latest pressure is always in p2, not p, regardless of how many
-    // iterations ran. One more swap is needed every time, not only
-    // when N is odd.
-    std::swap(p, p2);
+    // Unlike the old Jacobi version, calc_pressure_rb updates p in
+    // place (both color passes read and write the same buffer, see the
+    // kernel's own comment for why that is race-free), so p already
+    // holds the latest result here, no trailing swap needed.
 
 
     calc_gradient<<<grid, block>>>(p, gradient, boundary, dx, pitch_skalar, pitch_vector, pitch_boundary, width, height);
