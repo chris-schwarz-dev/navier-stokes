@@ -7,6 +7,8 @@ simulation
 *.o
 *.out
 *.so
+cpu/fluid_sim_cpu_serial
+cpu/fluid_sim_cpu_omp
 
 # Generated benchmark/data output
 *.dat
