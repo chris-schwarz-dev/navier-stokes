@@ -226,9 +226,42 @@ is not a regression in any of the items below.
   (~1e-8 relative difference), consistent with ordinary
   floating-point reordering, not a behavior change.
 
-- [ ] **10. Block size tuning.** The fixed `dim3 block(32, 32)` in
-  `simulation.cu` is the max thread count per block, which for
+- [x] **10. Block size tuning.** The fixed `dim3 block(32, 32)` in
+  `simulation.cu` was the max thread count per block, which for
   register-light, shared-memory-free kernels isn't necessarily optimal
-  for occupancy. Worth profiling with Nsight Compute against
-  alternatives like 32x8 or 16x16 once the above changes are in, since
-  the right answer depends on the final kernel shapes.
+  for occupancy. Profiled with the project's own `Benchamark()`
+  (`helpers.cu`) rather than guessing, run against the final kernels
+  (after items 7-9 landed, since the right answer depends on the final
+  kernel shapes, as this item originally noted): 300 updates at the
+  default 1024x1024 grid, block sizes 4x4/8x8/16x16/32x32 (skipped
+  1x1/2x2, unrealistic choices that take very long at this grid size
+  and would say nothing useful). Real results:
+
+  | block | seconds (300 steps) | ms/step |
+  |---|---|---|
+  | 4x4 | 7.28 | 24.3 |
+  | 8x8 | 3.01 | 10.0 |
+  | 16x16 | 2.61 | 8.7 |
+  | 32x32 (old default) | 3.45 | 11.5 |
+
+  16x16 won, by a reproducible ~25% over 32x32 (confirmed with a second
+  independent run: 2.36s/3.06s and 2.40s/3.34s for 16x16/32x32). Likely
+  cause: the shared-memory tiles added in item 7 are a **fixed** 34x34
+  array regardless of the actual block size (see that item's own
+  comments), so at 32x32 each block reserves more shared memory than a
+  16x16 block does, for no benefit, which can limit how many blocks fit
+  concurrently per SM; a version with dynamically-sized shared memory
+  (matching the actual launch block size instead of a fixed 34x34)
+  might change this answer again and could be worth trying, but is a
+  broader change than this item's scope (every tiled kernel's launch
+  would need a shared-memory-size argument added). Changed the default
+  in `simulation.cu` and `scene_registry.cu`'s `resize_simulation` from
+  32x32 to 16x16 based on this.
+
+  Verified numerically (not committed): ran scene 7 for 500 steps at
+  256x256 with each of block sizes 4x4/8x8/16x16/32x32 and compared
+  dye/temperature sums. All four matched to about 7-8 significant
+  figures, confirming block size only changes speed here, not results.
+  Tagged `v14-block-size-16x16`.
+
+All 10 items are now done.

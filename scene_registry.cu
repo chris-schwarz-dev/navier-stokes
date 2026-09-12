@@ -202,7 +202,7 @@ void resize_simulation(SceneContext& c, int new_width, int new_height) {
 
     c.width = new_width;
     c.height = new_height;
-    c.block = dim3(32, 32);
+    c.block = dim3(16, 16);  // see the matching comment on main()'s own dim3 block(16, 16) in simulation.cu
     c.grid = dim3((new_width + c.block.x - 1) / c.block.x, (new_height + c.block.y - 1) / c.block.y);
 
     allocate_all_fields(c);

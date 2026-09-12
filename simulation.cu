@@ -47,7 +47,11 @@ int main(){
     int timesteps=5000;
     int save_interval=10;
 
-    dim3 block(32, 32);
+    // 16x16, not the hardware-max 32x32: PERFORMANCE_IDEAS.md item 10
+    // measured 16x16 as consistently ~25% faster than 32x32 for this
+    // project's final (fused, tiled, texture-advected) kernels, at this
+    // 1024x1024 default grid.
+    dim3 block(16, 16);
     dim3 grid((width + block.x - 1) / block.x,  (height + block.y - 1) / block.y);
 
 

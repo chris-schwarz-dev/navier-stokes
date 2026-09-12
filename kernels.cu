@@ -263,7 +263,7 @@ __global__ void calc_divergence(float2* u, float* result, char* boundary, float 
 // atomicAdd with that partial sum, cutting the atomic contention from
 // one add per cell down to one add per block (grid.x*grid.y of them).
 // Assumes blockDim.x*blockDim.y is a power of two, true for every
-// block shape actually used in this project (dim3 block(32, 32) by
+// block shape actually used in this project (dim3 block(16, 16) by
 // default, and the square power-of-two sizes Benchamark in helpers.cu
 // tests). Needs blockDim.x*blockDim.y*sizeof(float) bytes of dynamic
 // shared memory, passed as the third <<<...>>> launch argument.
@@ -408,9 +408,10 @@ __global__ void apply_buoyancy_force(float2* u, float* temp, char* boundary, flo
 // shared memory instead of each being a separate global memory
 // transaction, redundantly repeated by every neighboring thread that
 // needs that same value. tile is sized for the largest block this
-// project ever launches (32x32, the default and also the hardware
-// max); a smaller block (e.g. one of Benchamark's smaller test sizes
-// in helpers.cu) just uses less of it. The boundary mask is still read
+// project ever launches (32x32, the hardware max, even though 16x16 is
+// the actual default per Benchamark's own measurements, see
+// PERFORMANCE_IDEAS.md item 10); a smaller block just uses less of it.
+// The boundary mask is still read
 // directly from global memory (unchanged), only the float field data
 // is tiled, since that is the dominant bandwidth consumer (4 bytes vs
 // 1) and keeping the boundary reads as-is keeps this change smaller.
