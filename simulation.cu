@@ -163,7 +163,6 @@ int main(){
     std::cout << "Controls: 1-" << SCENE_COUNT << " switch scene, [ and ] step to previous/next scene, "
               << "space pause or resume, r reset scene, b toggle buoyancy, esc quit.\n";
 
-    float* h_dye = new float[width * height];
     int step = 0;
     int current_scene = 1;  // matches the scene already set up above
     int pending_width = width;
@@ -224,15 +223,12 @@ int main(){
             step++;
         }
 
-        cudaMemcpy2D(h_dye, width * sizeof(float), dye_field, pitch_skalar,
-                     width * sizeof(float), height, cudaMemcpyDeviceToHost);
-
         char status[128];
         snprintf(status, sizeof(status), "scene %d (%s)%s%s",
                  current_scene, scene_name(current_scene),
                  live_view_paused() ? ", paused" : "",
                  live_view_buoyancy_enabled() ? "" : ", buoyancy off");
-        render_dye_field(h_dye, width, height, step, status);
+        render_dye_field(dye_field, pitch_skalar, width, height, step, status);
 
         SimControls controls{dt, vis, vec.x, bouyancy, R, N, current_scene,
                               width, height, pending_width, pending_height};
@@ -249,8 +245,6 @@ int main(){
                               width, height, grid, block};
             resize_simulation(ctx, pending_width, pending_height);
 
-            delete[] h_dye;
-            h_dye = new float[width * height];
             delete[] h_output_boundary;
             h_output_boundary = new char[width * height];
 
@@ -261,7 +255,6 @@ int main(){
 
     shutdown_imgui_overlay();
     shutdown_live_view();
-    delete[] h_dye;
 #else
     /*
 

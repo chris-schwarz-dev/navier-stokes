@@ -3,13 +3,19 @@
 // Purpose: show the dye field directly in a window every step, instead of
 // writing .dat/.bin snapshots to disk and turning them into a video with
 // the Jupyter notebooks. The simulation itself (kernels.cu / helpers.cu)
-// is untouched, this file only takes a host-side float buffer each frame
-// and draws it as a colormapped full-screen quad.
+// is untouched, this file takes the dye field straight from device memory
+// each frame and draws it as a colormapped full-screen quad. Where
+// CUDA/GL interop is available (see g_dye_resource below) that device
+// memory is copied directly into the GL texture's own storage, no host
+// buffer involved; where it is not (see g_dye_interop_available), it
+// falls back to a host-buffer copy the same way this used to always
+// work.
 //
 // Only compiled in when built with -DLIVE_VIEW (see README).
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
+#include <cuda_gl_interop.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +33,21 @@ GLint  g_uniform_gamma = -1;
 int    g_tex_width = 0;
 int    g_tex_height = 0;
 std::string g_title_base;
+
+// CUDA's view of g_texture's storage, registered in init_live_view and
+// re-registered on every resize (the texture's storage is reallocated
+// on resize, which invalidates the registration tied to the old
+// storage). WriteDiscard because render_dye_field only ever overwrites
+// the whole texture, never reads it back.
+cudaGraphicsResource_t g_dye_resource = nullptr;
+
+// False whenever cudaGraphicsGLRegisterImage failed, which happens
+// reliably under WSL2 ("OS call failed or operation not supported on
+// this OS") even though CUDA compute and OpenGL both work fine on
+// their own there; CUDA/GL interop specifically just isn't available.
+// render_dye_field falls back to a host-buffer copy in that case
+// instead of treating it as fatal.
+bool g_dye_interop_available = false;
 
 // Input state set by key_callback and read once per frame by main().
 // This runs single threaded (GLFW callbacks fire during glfwPollEvents,
@@ -209,6 +230,21 @@ bool init_live_view(int width, int height, const char* title) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+    // Not fatal if this fails: CUDA/GL interop isn't available on every
+    // platform (WSL2 in particular), and render_dye_field falls back to
+    // a host-buffer copy when g_dye_interop_available is false, so the
+    // viewer still works, just without this particular speedup.
+    cudaError_t interop_err = cudaGraphicsGLRegisterImage(
+        &g_dye_resource, g_texture, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsWriteDiscard);
+    if (interop_err != cudaSuccess) {
+        fprintf(stderr, "cudaGraphicsGLRegisterImage failed (%s), rendering will use a host-buffer copy instead.\n",
+                cudaGetErrorString(interop_err));
+        g_dye_resource = nullptr;
+        g_dye_interop_available = false;
+    } else {
+        g_dye_interop_available = true;
+    }
+
     // Boundary mask (walls, sphere, TUM logo), drawn as a flat overlay
     // color by the shader. One byte per pixel, 0 or 1. Uploaded only
     // when the boundary actually changes (scene load/reset), not every
@@ -256,9 +292,33 @@ void update_boundary_overlay(const char* h_boundary, int width, int height) {
 void resize_live_view(int new_width, int new_height) {
     glfwSetWindowSize(g_window, new_width, new_height);
 
+    // The CUDA/GL registration is tied to g_texture's current storage;
+    // glTexImage2D below reallocates that storage, so the old
+    // registration must be dropped first and a fresh one made against
+    // the new storage, or the next render_dye_field's interop copy
+    // would target freed/stale storage.
+    if (g_dye_resource) {
+        cudaGraphicsUnregisterResource(g_dye_resource);
+        g_dye_resource = nullptr;
+    }
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, new_width, new_height, 0, GL_RED, GL_FLOAT, nullptr);
+
+    // Only retry registration if it actually worked at startup: if the
+    // platform doesn't support CUDA/GL interop at all (g_dye_interop_available
+    // already false), it will fail again here every time, so skip the
+    // repeated failing call and log spam.
+    if (g_dye_interop_available) {
+        cudaError_t interop_err = cudaGraphicsGLRegisterImage(
+            &g_dye_resource, g_texture, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsWriteDiscard);
+        if (interop_err != cudaSuccess) {
+            fprintf(stderr, "cudaGraphicsGLRegisterImage failed after resize (%s), falling back to a host-buffer copy.\n",
+                    cudaGetErrorString(interop_err));
+            g_dye_interop_available = false;
+        }
+    }
 
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g_boundary_texture);
@@ -311,17 +371,51 @@ int live_view_take_scene_delta() {
     return delta;
 }
 
-// Uploads one frame of the dye field (host-side, row-major, width*height
-// floats) and draws it. `step` and steps/sec are shown in the window
-// title, along with `status` (scene name, paused, buoyancy state, and
-// so on), supplied by the caller since renderer.cu does not know about
-// scenes. max_value/gamma tune the colormap; defaults suit the
-// ~100-unit dye scenes set up in simulation_types.cu.
-void render_dye_field(const float* h_data, int width, int height, int step, const char* status = "",
+// Draws one frame of the dye field, read directly from device memory
+// (a pitched width*height float array, as allocated by cudaMallocPitch
+// in fields.cu) straight into the GL texture's own storage via
+// CUDA/GL interop, no host buffer and no PCIe round trip through the
+// CPU involved. `step` and steps/sec are shown in the window title,
+// along with `status` (scene name, paused, buoyancy state, and so on),
+// supplied by the caller since renderer.cu does not know about scenes.
+// max_value/gamma tune the colormap; defaults suit the ~100-unit dye
+// scenes set up in simulation_types.cu.
+void render_dye_field(const float* d_dye, size_t pitch_skalar, int width, int height, int step, const char* status = "",
                        float max_value = 100.0f, float gamma = 0.5f) {
+    // Bound up front: needed as the glTexSubImage2D target in the
+    // fallback branch below, and Dear ImGui's own draw calls (in
+    // between frames) rebind whatever texture they need to unit 0, so
+    // it needs reasserting here regardless of which branch runs.
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_texture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_FLOAT, h_data);
+
+    if (g_dye_interop_available) {
+        // g_texture's storage is written directly, no host buffer and
+        // no glTexSubImage2D involved.
+        cudaGraphicsMapResources(1, &g_dye_resource, 0);
+        cudaArray_t dye_array = nullptr;
+        cudaGraphicsSubResourceGetMappedArray(&dye_array, g_dye_resource, 0, 0);
+        cudaMemcpy2DToArray(dye_array, 0, 0, d_dye, pitch_skalar,
+                             width * sizeof(float), height, cudaMemcpyDeviceToDevice);
+        cudaGraphicsUnmapResources(1, &g_dye_resource, 0);
+    } else {
+        // Platforms without CUDA/GL interop (WSL2 in particular): copy
+        // through a host buffer and glTexSubImage2D, the way this
+        // always worked before interop was added. Reused/resized
+        // lazily instead of every frame, sized to whatever the caller
+        // is currently passing.
+        static float* h_dye_fallback = nullptr;
+        static int h_dye_fallback_count = 0;
+        int needed = width * height;
+        if (h_dye_fallback_count != needed) {
+            delete[] h_dye_fallback;
+            h_dye_fallback = new float[needed];
+            h_dye_fallback_count = needed;
+        }
+        cudaMemcpy2D(h_dye_fallback, width * sizeof(float), d_dye, pitch_skalar,
+                     width * sizeof(float), height, cudaMemcpyDeviceToHost);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_FLOAT, h_dye_fallback);
+    }
 
     glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(g_program);
@@ -360,6 +454,10 @@ void present_frame() {
 }
 
 void shutdown_live_view() {
+    if (g_dye_resource) {
+        cudaGraphicsUnregisterResource(g_dye_resource);
+        g_dye_resource = nullptr;
+    }
     if (g_texture) glDeleteTextures(1, &g_texture);
     if (g_boundary_texture) glDeleteTextures(1, &g_boundary_texture);
     if (g_vao) glDeleteVertexArrays(1, &g_vao);

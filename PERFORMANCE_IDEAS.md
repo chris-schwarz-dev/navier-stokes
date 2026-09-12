@@ -51,14 +51,30 @@ versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
   file-saving loop in `main()`, dead code, left as is.) Tagged
   `v4-cudamemcpy2d`.
 
-- [ ] **4. Skip the host round-trip for rendering entirely.** Every
+- [x] **4. Skip the host round-trip for rendering entirely.** Every
   frame: GPU dye field -> host buffer -> `glTexSubImage2D` upload back
-  to GPU. A CUDA-OpenGL interop texture/PBO
-  (`cudaGraphicsGLRegisterImage`/`cudaGraphicsMapResources`) would let a
-  kernel write the colormapped result directly into the GL texture,
-  eliminating the PCIe transfer and the CPU copy loop from item 3.
-  Bigger change than the others here, but removes the largest per-frame
-  cost in the live viewer path.
+  to GPU. Fixed with CUDA-OpenGL interop
+  (`cudaGraphicsGLRegisterImage`/`cudaGraphicsMapResources` in
+  `renderer.cu`): `render_dye_field` now copies the dye field directly
+  from device memory into the GL texture's own storage
+  (`cudaMemcpy2DToArray`, device-to-device), no host buffer and no PCIe
+  round trip through the CPU. `simulation.cu` no longer allocates or
+  copies into an `h_dye` host buffer at all.
+
+  Important portability note found while testing this: CUDA/GL interop
+  is not available on every platform, `cudaGraphicsGLRegisterImage`
+  reliably fails under WSL2 specifically with "OS call failed or
+  operation not supported on this OS", even though CUDA compute and
+  OpenGL both work fine independently there. `init_live_view` treats
+  that failure as non-fatal and `render_dye_field` falls back to the
+  original host-buffer-copy path (`g_dye_interop_available`) in that
+  case, so the viewer still runs everywhere, it just only gets this
+  speedup where interop is actually supported. Verified by running the
+  live viewer on this WSL2 machine: it falls back and runs without
+  crashing; the interop path itself could not be visually verified on
+  this machine since it isn't reachable here, worth confirming on a
+  native Linux/Windows setup with working interop if one is available.
+  Tagged `v5-gl-interop-rendering`.
 
 - [ ] **5. Faster pressure solve.** Plain Jacobi (`calc_pressure` in
   `kernels.cu`) converges slowly, which is why `N` (20) fixed
