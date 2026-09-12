@@ -405,16 +405,31 @@ void simulation_update_step(float*& dye, float*& dye2,
     std::swap(u, u2);
 
     
+    // Checking convergence every iteration means a full-grid
+    // vec_differences kernel plus a blocking cudaMemcpy device-to-host
+    // right after it, on every one of up to N iterations: that stalls
+    // the whole GPU pipeline until the copy lands, N times per step.
+    // Checking only every CONVERGENCE_CHECK_INTERVAL iterations (and
+    // always on the last one, so N is still respected) keeps the
+    // early-exit behavior while cutting that sync count by roughly
+    // CONVERGENCE_CHECK_INTERVAL times.
+    const int CONVERGENCE_CHECK_INTERVAL = 4;
+
     int i;
     float a = vis * dt / (dx * dx);
     for (i = 0; i < N; i++) {
         vel_diffusion_implicit<<<grid, block>>>(u, u2, boundary, vis, dt, dx, pitch_vector, pitch_boundary, width, height);
         update_vector_boundary<<<grid, block>>>(u2, boundary, pitch_vector, pitch_boundary, width, height);
-        std::swap(u, u2); 
+        std::swap(u, u2);
+
+        bool is_last = (i == N - 1);
+        if (!is_last && (i + 1) % CONVERGENCE_CHECK_INTERVAL != 0) {
+            continue;
+        }
 
         cudaMemset(d_dif, 0, sizeof(int));
         vec_differences<<<grid, block>>>(u, u2, d_dif, epsilon, pitch_vector, width, height);
-        cudaMemcpy(h_dif, d_dif, sizeof(int), cudaMemcpyDeviceToHost);    
+        cudaMemcpy(h_dif, d_dif, sizeof(int), cudaMemcpyDeviceToHost);
         if(*h_dif==0){
             break;
         }
@@ -448,6 +463,14 @@ void simulation_update_step(float*& dye, float*& dye2,
     for (int i = 0; i<N; i++) {
         skalar_diffusion_implicit<<<grid, block>>>(dye, dye2, boundary, alpha, pitch_skalar, pitch_boundary,width, height);
         std::swap(dye, dye2);
+
+        // Same reasoning as the velocity-diffusion loop above: check
+        // convergence only every CONVERGENCE_CHECK_INTERVAL iterations
+        // instead of every single one, to cut blocking syncs.
+        bool is_last = (i == N - 1);
+        if (!is_last && (i + 1) % CONVERGENCE_CHECK_INTERVAL != 0) {
+            continue;
+        }
 
         cudaMemset(d_dif, 0, sizeof(int));
         differences<<<grid, block>>>(dye, dye2, d_dif, epsilon, pitch_skalar, width, height);

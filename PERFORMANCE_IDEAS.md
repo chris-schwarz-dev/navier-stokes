@@ -19,7 +19,7 @@ versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
   call regardless of grid resolution. Fixed by allocating them once in
   the caller and passing them in. Tagged `v2-no-per-step-alloc`.
 
-- [ ] **2. Remove the per-iteration convergence check in the Jacobi
+- [x] **2. Remove the per-iteration convergence check in the Jacobi
   loops.** The velocity-diffusion loop and dye-diffusion loop in
   `simulation_update_step` each iteration: run the diffusion kernel,
   then run a full-grid `differences`/`vec_differences` kernel, a
@@ -27,12 +27,16 @@ versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
   `h_dif`. That is a full GPU pipeline drain and CPU/GPU sync point on
   every one of up to `N` (20) iterations, twice per step. On a
   1024x1024 grid the actual kernel work per iteration is small relative
-  to this sync overhead, so this is likely the largest remaining cost
-  in the step. Either drop the check and always run the fixed `N`, or
-  check only every few iterations, or use `cudaMemcpyAsync` plus an
-  event/pinned flag so the CPU doesn't stall the stream. Note the
-  pressure Jacobi loop (`calc_pressure` in `kernels.cu`) has no early
-  exit at all already, it always runs the full `N` passes.
+  to this sync overhead, so this was likely the largest remaining cost
+  in the step. Note the pressure Jacobi loop (`calc_pressure` in
+  `kernels.cu`) has no early exit at all already, it always runs the
+  full `N` passes, so there was nothing to change there. Fixed by
+  checking convergence only every `CONVERGENCE_CHECK_INTERVAL` (4)
+  iterations, and always on the last one so `N` is still respected,
+  cutting the blocking syncs by roughly 4x while keeping the early-exit
+  behavior (chosen over dropping the check entirely, since `N` is
+  user-adjustable live via the ImGui panel and early exit still matters
+  when it's set high). Tagged `v3-less-frequent-convergence-check`.
 
 - [ ] **3. Fix the row-by-row host<->device copies.** The render loop
   and boundary upload in `simulation.cu` (`main()`) each copy a field
