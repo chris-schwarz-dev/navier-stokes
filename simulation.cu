@@ -134,9 +134,13 @@ int main(){
 
 
 
-    for (int j = 0; j < height; j++) {
-        cudaMemcpy(&h_output_boundary[j * width], (char*)((char*)boundary + j * pitch_boundary), width * sizeof(char), cudaMemcpyDeviceToHost);
-    }
+    // A single cudaMemcpy2D call instead of a height-iteration loop of
+    // separate cudaMemcpy calls: each cudaMemcpy has fixed API/launch
+    // overhead, so looping it per row multiplies that overhead by
+    // height for no benefit, cudaMemcpy2D already knows how to walk a
+    // pitched source with one call.
+    cudaMemcpy2D(h_output_boundary, width * sizeof(char), boundary, pitch_boundary,
+                 width * sizeof(char), height, cudaMemcpyDeviceToHost);
     write_boundary_to_file(h_output_boundary, dt, width, height);
 
 #ifdef LIVE_VIEW
@@ -178,9 +182,8 @@ int main(){
         load_scene(ctx, current_scene, lines, R, vec);
         step = 0;
 
-        for (int j = 0; j < height; j++) {
-            cudaMemcpy(&h_output_boundary[j * width], (char*)boundary + j * pitch_boundary, width * sizeof(char), cudaMemcpyDeviceToHost);
-        }
+        cudaMemcpy2D(h_output_boundary, width * sizeof(char), boundary, pitch_boundary,
+                     width * sizeof(char), height, cudaMemcpyDeviceToHost);
         update_boundary_overlay(h_output_boundary, width, height);
     };
 
@@ -221,9 +224,8 @@ int main(){
             step++;
         }
 
-        for (int j = 0; j < height; j++) {
-            cudaMemcpy(&h_dye[j * width], (char*)dye_field + j * pitch_skalar, width * sizeof(float), cudaMemcpyDeviceToHost);
-        }
+        cudaMemcpy2D(h_dye, width * sizeof(float), dye_field, pitch_skalar,
+                     width * sizeof(float), height, cudaMemcpyDeviceToHost);
 
         char status[128];
         snprintf(status, sizeof(status), "scene %d (%s)%s%s",

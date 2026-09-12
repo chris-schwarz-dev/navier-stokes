@@ -38,14 +38,18 @@ versions with `scripts/benchmark_versions.sh <tag> <tag> ...` plus
   user-adjustable live via the ImGui panel and early exit still matters
   when it's set high). Tagged `v3-less-frequent-convergence-check`.
 
-- [ ] **3. Fix the row-by-row host<->device copies.** The render loop
+- [x] **3. Fix the row-by-row host<->device copies.** The render loop
   and boundary upload in `simulation.cu` (`main()`) each copy a field
   with a `for` loop of `height` (1024) separate `cudaMemcpy` calls
   instead of one `cudaMemcpy2D`. Each `cudaMemcpy` has fixed API/launch
-  overhead, so this is ~1024x more driver calls than needed. Replace
-  with a single `cudaMemcpy2D(...)` call, the way
-  `init_tum_logo_skalar_field` in `skalar_fields.cu` already does it
-  correctly.
+  overhead, so this was ~1024x more driver calls than needed. Fixed by
+  replacing all three live-code occurrences (the startup boundary dump,
+  the per-scene-load boundary refresh, and the every-frame dye-field
+  copy for rendering) with a single `cudaMemcpy2D(...)` call each, the
+  way `init_tum_logo_skalar_field` in `skalar_fields.cu` already did it
+  correctly. (A fourth occurrence exists only inside the commented-out
+  file-saving loop in `main()`, dead code, left as is.) Tagged
+  `v4-cudamemcpy2d`.
 
 - [ ] **4. Skip the host round-trip for rendering entirely.** Every
   frame: GPU dye field -> host buffer -> `glTexSubImage2D` upload back
