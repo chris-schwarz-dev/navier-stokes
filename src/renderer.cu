@@ -78,6 +78,8 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
         g_show_temperature = !g_show_temperature;
     } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         g_scene_request = key - GLFW_KEY_0;
+    } else if (key == GLFW_KEY_0) {
+        g_scene_request = 10;
     } else if (key == GLFW_KEY_RIGHT_BRACKET) {
         g_scene_delta = 1;
     } else if (key == GLFW_KEY_LEFT_BRACKET) {

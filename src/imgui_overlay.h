@@ -18,6 +18,8 @@ struct SimControls {
     float& bouyancy;
     float& R;
     int& N;
+    float& vort_eps;       // vorticity confinement, wind-tunnel scenes only
+    float& aoa_deg;        // airfoil angle of attack, scene 10 only
     int current_scene;
     int width;
     int height;

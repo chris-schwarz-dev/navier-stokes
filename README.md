@@ -6,6 +6,121 @@ and a Jacobi-iteration pressure projection to keep the velocity field
 divergence-free. Solid boundaries (walls, a sphere, or the TUM logo)
 are supported as obstacles.
 
+![Temperature view of scene 7: the TUM logo acts as a heat source and drives a buoyant plume that rolls up into vortices (captured from the live viewer, 3x speed)](assets/heat_plume.gif)
+
+## Authorship (human vs. LLM)
+
+I wrote the first version by hand, including all of the computational logic, and it was fully
+functional. The surrounding infrastructure, such as the live display, went beyond what I knew at the time.
+For later versions I proposed most of the improvements, and a large part of the implementation was done with
+an LLM (Claude Code). The decisions about the core calculation and its optimization were mine.
+
+## Scenes
+
+Captured from the live viewer at a 1024x1024 grid (keys `1`-`7` switch scenes; the wind-tunnel scenes `8`, `9`, `0` are [below](#wind-tunnel-turbulent-wakes-and-an-airfoil)):
+
+| | |
+|---|---|
+| ![Dye lines flowing around a sphere in a tube, with a dye-free wake behind it](assets/scene1_sphere_wake.png) | ![A dye blob pushed upward by a force, rolling up into a vortex ring](assets/scene2_vortex_ring.png) |
+| Scene 1: dye lines around a sphere in tube flow | Scene 2: sphere with an upward force, rolling up into a vortex ring |
+| ![Dye lines in tube flow parting around the TUM logo as a solid obstacle](assets/scene6_logo_obstacle.png) | ![Temperature view: a hot plume rising from the TUM logo heat source](assets/scene7_heat_plume.png) |
+| Scene 6: the TUM logo as an obstacle in tube flow | Scene 7: the TUM logo as a heat source (temperature view) |
+
+## Wind tunnel: turbulent wakes and an airfoil
+
+Scenes 8-10 (keys `8`, `9`, `0`) run in a 1536x512 channel at low viscosity (0.02, set when you switch
+to the scene; the slider still works). They differ from the tube-flow scenes above in three ways
+(`src/wind_tunnel.cu`):
+
+- **Inlet and outlet.** The inlet velocity and smoke streaks are re-imposed on the left every step,
+  and the right edge copies its neighbour column (zero gradient), so the wake leaves the domain.
+- **A small disturbance.** The inlet carries a 2% transverse wobble. A perfectly symmetric setup can
+  keep a symmetric wake for a long time; this lets vortex shedding start on its own.
+- **Vorticity confinement** (Fedkiw, Stam and Jensen, 2001). The first-order advection damps small
+  eddies far more than the physical viscosity does. Confinement adds a force that spins velocity
+  back up around existing vortex cores; the slider sets its strength (0 = off).
+
+![Wind tunnel, scene 8: smoke streaks flowing past a cylinder, which sheds a Kármán vortex street (2x speed)](assets/vortex_street.gif)
+
+| | |
+|---|---|
+| ![Scene 9: several cylinders and a square block whose wakes merge into turbulent mixing](assets/scene9_obstacle_field.png) | ![Scene 10: smoke streaks flowing over a NACA 2412 airfoil at 8 degrees angle of attack](assets/scene10_naca2412.png) |
+| Scene 9: staggered obstacles, interacting wakes | Scene 10: NACA 2412 airfoil, 8° angle of attack (slider, applies on `R`) |
+
+The cylinder is 64 cells across and the inflow speed is 8 cells per unit time, so the nominal Reynolds
+number is $Re = UD/
+u pprox 8 \cdot 64 / 0.02 pprox 26{,}000$. The effective value is much
+lower, because the numerical damping of the advection scheme acts like extra viscosity. Two limits
+apply: this is 2D flow, and real turbulence is three-dimensional; and vorticity confinement is a
+visual-fidelity technique, not a turbulence model, so these scenes look right but are not quantitative.
+
+The airfoil is a NACA 2412 (2% camber at 40% chord, 12% thickness, the section used on the Cessna
+172), generated from the NACA 4-digit formulas inside a CUDA kernel. Larger angles (15-20°) should
+make the flow separate from the upper surface (stall); the angle where that happens in this solver is not measured yet.
+
+## How it works
+
+Each time step solves the incompressible Navier-Stokes equations on a
+uniform grid with operator splitting:
+
+$$
+\frac{\partial \mathbf{u}}{\partial t} = -(\mathbf{u}\cdot\nabla)\mathbf{u} + \nu\nabla^2\mathbf{u} - \nabla p + \mathbf{f},
+\qquad \nabla\cdot\mathbf{u} = 0
+$$
+
+Forces (including buoyancy from the temperature field) are applied
+first, then the velocity is advected (semi-Lagrangian, sampled through a
+CUDA texture), diffused implicitly, and projected onto its
+divergence-free part by solving $\nabla^2 p = \nabla\cdot\mathbf{u}$
+with red-black Gauss-Seidel and subtracting $\nabla p$. Dye and
+temperature are then diffused and carried along by the final velocity.
+One call of `simulation_update_step` (`src/kernels.cu`) launches these
+kernels in this order:
+
+```mermaid
+flowchart LR
+    F["compute_sum +<br/>apply_buoyancy_force"] --> AF[add_force]
+    AF --> AV["advect_velocity<br/>(texture sampled)"]
+    AV --> VD["vel_diffusion_implicit<br/>(up to N iterations)"]
+    VD --> DIV[calc_divergence]
+    DIV --> P["calc_pressure_rb<br/>(red/black, N iterations)"]
+    P --> SG[subtract_pressure_gradient]
+    SG --> DD["skalar_diffusion_implicit<br/>+ advect_skalar (dye)"]
+    DD -->|scene 7 only| TT["diffusion + advection<br/>(temperature)"]
+```
+
+The diffusion loops stop early once the field stops changing, but they
+only check every 4th iteration because each check means a blocking copy
+from device to host. `update_vector_boundary` runs after every velocity
+update to enforce the solid obstacles (omitted above).
+
+The code builds as a single translation unit: `src/simulation.cu`
+`#include`s the other `.cu` files, and `-DLIVE_VIEW` switches the driver
+loop between the OpenGL viewer and the file-writing/benchmark path:
+
+```mermaid
+flowchart TB
+    main["simulation.cu<br/>main(), driver loop"]
+    subgraph setup [Setup]
+        fields["fields.cu<br/>GPU buffers"]
+        scenes["scene_registry.cu<br/>scene switch, resize"]
+        types["simulation_types.cu<br/>init_*_sim scenes"]
+        init["skalar_fields.cu / vector_fields.cu / boundary.cu<br/>initial fields, obstacle masks"]
+    end
+    kernels["kernels.cu<br/>simulation_update_step"]
+    subgraph live ["-DLIVE_VIEW"]
+        renderer["renderer.cu<br/>OpenGL + CUDA-GL interop"]
+        overlay["imgui_overlay.cpp<br/>parameter panel"]
+    end
+    helpers["helpers.cu<br/>file I/O, Benchamark()"]
+    main --> fields
+    main --> scenes --> types --> init
+    main -->|every step| kernels
+    main -->|live build| renderer
+    renderer --- overlay
+    main -->|default build| helpers
+```
+
 ## Project layout
 
 ```
@@ -56,6 +171,8 @@ does this in one step and caches ImGui's own object files under
 `build/imgui/` (delete that directory to force a full rebuild, for
 example after updating the vendored ImGui version).
 
+![The live viewer window: dye flowing around a sphere, with the Simulation controls panel open in the top-left corner](assets/live_viewer.png)
+
 Opens a window and renders the dye field directly, step by step, via
 OpenGL, with no `.dat` files and no notebook step needed to see the
 result. Obstacles (tube walls, the sphere, the TUM logo) are drawn as a
@@ -64,7 +181,7 @@ count, steps/sec, and scene status. Controls:
 
 | Key | Action |
 |-----|--------|
-| `1`-`7` | switch to that scene |
+| `1`-`9`, `0` | switch to that scene (`0` = scene 10) |
 | `[` / `]` | step to the previous/next scene |
 | `Space` | pause or resume |
 | `R` | reset the current scene |
@@ -104,6 +221,7 @@ Requires GLFW, GLEW, and OpenGL dev libraries (`libglfw3-dev`,
 - `src/helpers.cu`: file I/O and benchmarking
 - `src/renderer.cu`: live OpenGL viewer (only compiled with `-DLIVE_VIEW`)
 - `src/scene_registry.cu`: runtime scene switching and grid resize for the live viewer
+- `src/wind_tunnel.cu`: wind-tunnel scenes 8-10: inlet/outlet conditions, vorticity confinement, cylinder/obstacle/NACA airfoil geometry
 - `src/imgui_overlay.h` / `src/imgui_overlay.cpp`: the live parameter control panel
 - `data/tum_logo_array.txt`: TUM logo bitmap, loaded at a fixed 840x490 resolution
 - `third_party/imgui/`: vendored Dear ImGui (see its `LICENSE.txt`)

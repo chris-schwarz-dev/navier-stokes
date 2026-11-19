@@ -28,6 +28,7 @@
 #include "kernels.cu"
 
 #include "simulation_types.cu"
+#include "wind_tunnel.cu"
 #include "scene_registry.cu"
 
 
@@ -188,6 +189,40 @@ int main(){
         update_boundary_overlay(h_output_boundary, width, height);
     };
 
+    // Reallocates every field at new_w x new_h and resizes the window. The
+    // caller reloads a scene afterwards (every buffer comes back empty).
+    auto resize_all = [&](int new_w, int new_h) {
+        SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
+                          f_field, buoyancy_field, gradient_field,
+                          pressure_field, pressure_field_2, div_field, temp_field,
+                          temp_field_2, heat_source_boundary, heat_source_value,
+                          boundary, logo, scale,
+                          pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
+                          width, height, grid, block};
+        resize_simulation(ctx, new_w, new_h);
+        delete[] h_output_boundary;
+        h_output_boundary = new char[width * height];
+        resize_live_view(width, height);
+        pending_width = width;
+        pending_height = height;
+    };
+
+    // The wind-tunnel scenes (8-10) run in a wide 3:1 channel at low
+    // viscosity; the original scenes go back to the square grid and the
+    // default viscosity. Only applied when the scene actually changes, so a
+    // reset (R) keeps whatever the sliders say.
+    const int default_width = width, default_height = height;
+    const float default_vis = vis;
+    auto enter_scene = [&](int scene_id) {
+        bool tunnel = is_tunnel_scene(scene_id);
+        int want_w = tunnel ? TUNNEL_WIDTH : default_width;
+        int want_h = tunnel ? TUNNEL_HEIGHT : default_height;
+        if (want_w != width || want_h != height) {
+            resize_all(want_w, want_h);
+        }
+        vis = tunnel ? 0.02f : default_vis;
+    };
+
     while (!live_view_should_close()) {
         int requested_scene = live_view_take_scene_request();
         int scene_delta = live_view_take_scene_delta();
@@ -195,16 +230,25 @@ int main(){
 
         if ((requested_scene != -1 && requested_scene != current_scene && requested_scene <= SCENE_COUNT)
                 || scene_delta != 0 || reset_requested) {
+            int previous_scene = current_scene;
             if (requested_scene != -1 && requested_scene <= SCENE_COUNT) {
                 current_scene = requested_scene;
             } else if (scene_delta != 0) {
                 // wrap around within 1..SCENE_COUNT
                 current_scene = ((current_scene - 1 + scene_delta + SCENE_COUNT) % SCENE_COUNT) + 1;
             }
+            if (current_scene != previous_scene) {
+                enter_scene(current_scene);
+            }
             reload_current_scene();
         }
 
         if (!live_view_paused()) {
+            if (is_tunnel_scene(current_scene)) {
+                wind_tunnel_pre_step(u_field, dye_field, div_field, boundary, vec.x, dt, step,
+                                     pitch_vector, pitch_skalar, pitch_boundary,
+                                     width, height, grid, block);
+            }
             float active_bouyancy = live_view_buoyancy_enabled() ? bouyancy : 0.0f;
             simulation_update_step(dye_field, dye_field_2,
                                 u_field, u_field_2,
@@ -245,26 +289,15 @@ int main(){
             render_dye_field(dye_field, pitch_skalar, width, height, step, status);
         }
 
-        SimControls controls{dt, vis, vec.x, bouyancy, R, N, current_scene,
+        SimControls controls{dt, vis, vec.x, bouyancy, R, N,
+                              g_tunnel.vort_eps, g_tunnel.aoa_deg, current_scene,
                               width, height, pending_width, pending_height};
         bool apply_resize = draw_controls_overlay(controls);
 
         present_frame();
 
         if (apply_resize) {
-            SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
-                              f_field, buoyancy_field, gradient_field,
-                              pressure_field, pressure_field_2, div_field, temp_field,
-                              temp_field_2, heat_source_boundary, heat_source_value,
-                              boundary, logo, scale,
-                              pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
-                              width, height, grid, block};
-            resize_simulation(ctx, pending_width, pending_height);
-
-            delete[] h_output_boundary;
-            h_output_boundary = new char[width * height];
-
-            resize_live_view(width, height);
+            resize_all(pending_width, pending_height);
             reload_current_scene();
         }
     }

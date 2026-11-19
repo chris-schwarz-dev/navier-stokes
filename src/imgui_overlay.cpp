@@ -50,13 +50,19 @@ bool draw_controls_overlay(SimControls& c) {
     // Inflow speed and obstacle radius are only read once, when a
     // scene is (re)loaded, not every step, so changing them here only
     // takes effect the next time you press R or switch scenes.
+    bool scene_is_tunnel = (c.current_scene >= 8 && c.current_scene <= 10);
+    if (scene_is_tunnel) {
+        ImGui::SliderFloat("Vorticity confinement", &c.vort_eps, 0.0f, 1.0f, "%.2f");
+    }
+
     bool scene_has_inflow = (c.current_scene == 1 || c.current_scene == 3 ||
-                              c.current_scene == 4 || c.current_scene == 6);
+                              c.current_scene == 4 || c.current_scene == 6 || scene_is_tunnel);
     bool scene_has_obstacle_radius = (c.current_scene == 1 || c.current_scene == 2 ||
                                        c.current_scene == 3);
     bool scene_has_buoyancy = (c.current_scene == 7);
+    bool scene_has_airfoil = (c.current_scene == 10);
 
-    if (scene_has_inflow || scene_has_obstacle_radius || scene_has_buoyancy) {
+    if (scene_has_inflow || scene_has_obstacle_radius || scene_has_buoyancy || scene_has_airfoil) {
         ImGui::Separator();
         ImGui::Text("Scene setup (applies on next reset/switch, press R)");
     }
@@ -68,6 +74,9 @@ bool draw_controls_overlay(SimControls& c) {
     }
     if (scene_has_buoyancy) {
         ImGui::SliderFloat("Buoyancy strength", &c.bouyancy, -0.2f, 0.2f, "%.3f");
+    }
+    if (scene_has_airfoil) {
+        ImGui::SliderFloat("Angle of attack (deg)", &c.aoa_deg, -10.0f, 25.0f, "%.1f");
     }
 
     ImGui::Separator();

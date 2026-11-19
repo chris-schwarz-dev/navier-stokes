@@ -40,7 +40,7 @@ struct SceneContext {
     dim3& block;
 };
 
-const int SCENE_COUNT = 7;
+const int SCENE_COUNT = 10;
 
 const char* scene_name(int scene_id) {
     switch (scene_id) {
@@ -51,6 +51,9 @@ const char* scene_name(int scene_id) {
         case 5: return "TUM logo diffusion";
         case 6: return "TUM logo as obstacle in tube flow";
         case 7: return "TUM logo as heat source";
+        case 8: return "wind tunnel: cylinder wake";
+        case 9: return "wind tunnel: obstacle field";
+        case 10: return "wind tunnel: NACA 2412 airfoil";
         default: return "unknown";
     }
 }
@@ -119,6 +122,12 @@ void load_scene(SceneContext& c, int scene_id, int lines, float R, float2 vec) {
             break;
         case 7:
             load_tum_logo_heat_source_scene(c);
+            break;
+        case 8:
+        case 9:
+        case 10:
+            init_tunnel_scene(scene_id, c.u, c.u2, c.boundary, vec.x,
+                              c.pitch_vector, c.pitch_boundary, c.width, c.height, c.grid, c.block);
             break;
         default:
             break;
