@@ -189,8 +189,9 @@ is not a regression in any of the items below.
   bit-for-bit-modulo-reordering change: GPU texture hardware
   interpolates with quantized (typically 9-bit fractional) weights
   instead of full float32, a well-known, standard, and generally
-  accepted tradeoff for this exact technique (it's what Jos Stam's own
-  GPU Gems article on stable fluids recommends). Quantified with a
+  accepted tradeoff for this exact technique (GPU Gems, chapter 38, "Fast
+  Fluid Dynamics Simulation on the GPU", by Mark Harris, builds its
+  advection on the same hardware bilinear filtering). Quantified with a
   throwaway test harness (not committed): ran scene 1 (tube flow, heavy
   advection) for 500 steps at 256x256 and dumped the full dye and
   velocity fields for a per-cell diff against the pre-texture version.
@@ -250,16 +251,16 @@ is not a regression in any of the items below.
   | 32x32 (old default) | 3.45 | 11.5 |
 
   16x16 won, by a reproducible ~25% over 32x32 (confirmed with a second
-  independent run: 2.36s/3.06s and 2.40s/3.34s for 16x16/32x32). Likely
-  cause: the shared-memory tiles added in item 7 are a **fixed** 34x34
-  array regardless of the actual block size (see that item's own
-  comments), so at 32x32 each block reserves more shared memory than a
-  16x16 block does, for no benefit, which can limit how many blocks fit
-  concurrently per SM; a version with dynamically-sized shared memory
-  (matching the actual launch block size instead of a fixed 34x34)
-  might change this answer again and could be worth trying, but is a
-  broader change than this item's scope (every tiled kernel's launch
-  would need a shared-memory-size argument added). Changed the default
+  independent run: 2.36s/3.06s and 2.40s/3.34s for 16x16/32x32). Cause
+  not profiled. The first guess here was the fixed 34x34 shared tile,
+  but that is only ~4.6 KB per block, far below the shared memory per
+  SM. A likelier cause (corrected 2026-11, still to be confirmed with
+  Nsight Compute's achieved occupancy) is the thread limit: on sm_86 an
+  SM holds at most 1536 threads, so a 1024-thread 32x32 block fits only
+  once (67% occupancy), while six 256-thread 16x16 blocks fill it. The
+  GPU these numbers came from was not recorded, and on an RTX 3050 Ti
+  Laptop the ranking was not reproducible under thermal throttling
+  (README, Performance). Changed the default
   in `simulation.cu` and `scene_registry.cu`'s `resize_simulation` from
   32x32 to 16x16 based on this.
 

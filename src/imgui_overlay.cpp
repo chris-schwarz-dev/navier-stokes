@@ -43,8 +43,10 @@ bool draw_controls_overlay(SimControls& c) {
     ImGui::Begin("Simulation controls");
 
     ImGui::SliderFloat("Step size (dt)", &c.dt, 0.01f, 0.5f, "%.3f");
-    ImGui::SliderFloat("Viscosity", &c.vis, 0.0f, 20.0f, "%.2f");
-    ImGui::SliderInt("Jacobi iterations (N)", &c.N, 1, 60);
+    ImGui::SliderFloat("Viscosity", &c.vis, 0.0f, 60.0f, "%.2f");
+    // N drives both the Jacobi iterations of the implicit diffusion solves and the red-black Gauss-Seidel
+    // sweeps of the pressure solve.
+    ImGui::SliderInt("Iterations (diffusion, pressure)", &c.N, 1, 60);
     ImGui::TextDisabled("dt, viscosity, and iterations apply next step.");
 
     // Inflow speed and obstacle radius are only read once, when a

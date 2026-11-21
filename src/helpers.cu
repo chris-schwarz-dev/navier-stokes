@@ -1,3 +1,9 @@
+#include "helpers.cuh"
+#include "kernels.cuh"
+#include "scene_registry.cuh"
+
+#include <vector>
+
 
 void write_to_file(const float* u, int iter, float dt, int width, int height) {    
     std::string folder ="w="+std::to_string(width)+"_h="+ std::to_string(height)+ "_dt="+std::to_string(dt);
@@ -69,7 +75,7 @@ void save_gpu_pitched_array_to_file(const float* d_data, int iter, int grid, flo
     float* h_data = nullptr;
     cudaError_t err = cudaMallocHost(&h_data, width * height * sizeof(float));  // linearer Host-Speicher
     if (err != cudaSuccess) {
-        throw std::runtime_error("cudaMallocHost fehlgeschlagen: " + std::string(cudaGetErrorString(err)));
+        throw std::runtime_error("cudaMallocHost failed: " + std::string(cudaGetErrorString(err)));
     }
 
     // Zeilenweise kopieren, da d_data gepitcht ist
@@ -86,7 +92,7 @@ void save_gpu_pitched_array_to_file(const float* d_data, int iter, int grid, flo
     std::ofstream out(filename, std::ios::binary);
     if (!out.is_open()) {
         cudaFreeHost(h_data);
-        throw std::runtime_error("Datei konnte nicht geöffnet werden: " + filename);
+        throw std::runtime_error("Could not open file: " + filename);
     }
 
     out.write(reinterpret_cast<char*>(h_data), width * height * sizeof(float));
@@ -98,47 +104,44 @@ void save_gpu_pitched_array_to_file(const float* d_data, int iter, int grid, flo
 
 
 void save_gpu_pitched_array_to_file_2(const float* d_data, int iter, int grid, float dt, size_t pitch, int width, int height) {
-    // 📁 Ordner und Dateiname vorbereiten
+    // folder and file name
     std::string folder = "w=" + std::to_string(width) + "_h=" + std::to_string(height) + "_grid=" + std::to_string(grid) +  "_dt=" + std::to_string(dt);
     std::filesystem::create_directory(folder);
     std::string filename = folder + "/output_step_" + std::to_string(iter) + ".bin";
 
-    // 🔄 Pinned Host-Speicher allokieren
+    // pinned host buffer
     float* h_data = nullptr;
     cudaError_t err = cudaMallocHost(&h_data, width * height * sizeof(float));
     if (err != cudaSuccess) {
-        throw std::runtime_error("cudaMallocHost fehlgeschlagen: " + std::string(cudaGetErrorString(err)));
+        throw std::runtime_error("cudaMallocHost failed: " + std::string(cudaGetErrorString(err)));
     }
 
-    // 🚀 Effizienter 2D-Kopiervorgang
+    // pitched 2D copy to the host
     err = cudaMemcpy2D(
-        h_data,                      // Ziel (Host)
-        width * sizeof(float),      // Pitch auf Host-Seite
-        d_data,                     // Quelle (Device)
-        pitch,                      // Pitch auf Device-Seite
-        width * sizeof(float),      // Breite (in Bytes) einer Zeile
-        height,                     // Anzahl der Zeilen
-        cudaMemcpyDeviceToHost      // Richtung
+        h_data,                      // destination (host)
+        width * sizeof(float),      // pitch on the host side
+        d_data,                     // source (device)
+        pitch,                      // pitch on the device side
+        width * sizeof(float),      // row width in bytes
+        height,                     // number of rows
+        cudaMemcpyDeviceToHost      // direction
     );
     if (err != cudaSuccess) {
         cudaFreeHost(h_data);
-        throw std::runtime_error("cudaMemcpy2D fehlgeschlagen: " + std::string(cudaGetErrorString(err)));
+        throw std::runtime_error("cudaMemcpy2D failed: " + std::string(cudaGetErrorString(err)));
     }
 
-    // 🧪 Optional: Debug-Ausgabe
-    //std::cout << "h_data sample: " << h_data[0] << ", " << h_data[width * height - 1] << std::endl;
-
-    // 💾 Binärdatei schreiben
+    // write the binary file
     std::ofstream out(filename, std::ios::binary);
     if (!out.is_open()) {
         cudaFreeHost(h_data);
-        throw std::runtime_error("Datei konnte nicht geöffnet werden: " + filename);
+        throw std::runtime_error("Could not open file: " + filename);
     }
 
     out.write(reinterpret_cast<char*>(h_data), width * height * sizeof(float));
     out.close();
 
-    // 🧹 Aufräumen
+    // clean up
     cudaFreeHost(h_data);
 }
 
@@ -147,81 +150,54 @@ void save_gpu_pitched_array_to_file_2(const float* d_data, int iter, int grid, f
 
 
 
-void Benchamark(int N_updates, int* grid_sizes,  int num,
-                float* dye, float* dye2,
-                float2* u, float2* u2,
-                char* boundary,
-                float* p, float* p2,
-                float* T, float* T2, char* heat_source_boundary, float heat_source_value,
-                float2* force, float2* bouyancy_force, float2* gradient,
-                float* divergence,
-                float vis, float bouyancy, float vmax, float dt, float dx, int N, float epsilon,
-                size_t pitch_skalar, size_t pitch_vector, size_t pitch_boundary,
-                int width, int height){
+// Times N_updates steps of one scene for each block size in grid_sizes (the name keeps its old spelling because
+// scripts/benchmark_versions.sh patches this call in older refs). Every block size starts from a freshly loaded
+// scene, runs `warmup` untimed steps and is timed `repeats` times, each from a fresh scene. The .dat file keeps
+// its two-column format (block size, median seconds for N_updates steps); min and max are printed.
+void Benchamark(int N_updates, int* grid_sizes, int num, Fields& F, const StepParams& P,
+                int scene, int lines, float R, float2 vec, int warmup, int repeats) {
+    StepScratch S;
+    create_step_scratch(S);
 
-    // Allocated once and reused for every simulation_update_step call
-    // below, instead of letting that function cudaMalloc/cudaFree them
-    // on every single step (see PERFORMANCE_IDEAS.md, item 1).
-    float* T_avg;
-    cudaMalloc(&T_avg, sizeof(float));
-    int* d_dif;
-    cudaMalloc(&d_dif, sizeof(int));
-    int* h_dif = (int*)malloc(sizeof(int));
-
-    std::string filename = "w=" + std::to_string(width) +
-                           "_h=" + std::to_string(height) +
+    std::string filename = "w=" + std::to_string(F.width) + "_h=" + std::to_string(F.height) +
                            "_N=" + std::to_string(N_updates) + ".dat";
     std::ofstream out(filename);
 
     cudaEvent_t start, stop;
-    float milliseconds = 0.0f;
+    CUDA_CHECK(cudaEventCreate(&start));
+    CUDA_CHECK(cudaEventCreate(&stop));
     for (int k = 0; k < num; ++k) {
         int block_size = grid_sizes[k];
-
         dim3 block2(block_size, block_size);
-        dim3 grid2((width + block2.x - 1) / block2.x,
-                   (height + block2.y - 1) / block2.y);
+        dim3 grid2((F.width + block2.x - 1) / block2.x, (F.height + block2.y - 1) / block2.y);
 
-        cudaDeviceSynchronize();
-        cudaEventCreate(&start);
-        cudaEventCreate(&stop);
-        cudaEventRecord(start);
+        std::vector<float> seconds;
+        for (int r = 0; r < repeats; ++r) {
+            load_scene(F, scene, lines, R, vec);
+            for (int i = 0; i < warmup; ++i)
+                simulation_update_step(F, P, grid2, block2, S);
+            CUDA_CHECK(cudaDeviceSynchronize());
 
-        for (int i = 0; i < N_updates; ++i) {
-            simulation_update_step(dye, dye2,
-                                   u, u2,
-                                   boundary,
-                                   p, p2,
-                                   T, T2, heat_source_boundary, heat_source_value,
-                                   force, bouyancy_force, gradient,
-                                   divergence,
-                                   vis, bouyancy, vmax, dt, dx, N, epsilon,
-                                   pitch_skalar, pitch_vector, pitch_boundary,
-                                   width, height,
-                                   grid2, block2,
-                                   T_avg, d_dif, h_dif);
-            //save_gpu_pitched_array_to_file_2(dye, i, grid_sizes[k], dt, pitch_skalar,  width, height);
-            // dye/dye2 (and u/u2, p/p2) are passed by reference above, so
-            // simulation_update_step already left them pointing at the
-            // correct, current buffer. No manual swap needed here.
+            CUDA_CHECK(cudaEventRecord(start));
+            for (int i = 0; i < N_updates; ++i)
+                simulation_update_step(F, P, grid2, block2, S);
+            CUDA_CHECK(cudaEventRecord(stop));
+            CUDA_CHECK(cudaEventSynchronize(stop));
+            float ms = 0.0f;
+            CUDA_CHECK(cudaEventElapsedTime(&ms, start, stop));
+            seconds.push_back(ms / 1000.0f);
         }
-
-        cudaEventRecord(stop);
-        cudaEventSynchronize(stop);
-        cudaEventElapsedTime(&milliseconds, start, stop);
-
-        out << block_size << "\t" << (milliseconds / 1000.0f) << "\n";
-
-        cudaEventDestroy(start);
-        cudaEventDestroy(stop);
-        printf("grid %d finished\n", grid_sizes[k]);
+        std::sort(seconds.begin(), seconds.end());
+        float median = seconds[seconds.size() / 2];
+        out << block_size << "\t" << median << "\n";
+        printf("block %2dx%-2d: %d steps in %.3f s (median of %d; min %.3f, max %.3f) = %.3f ms/step\n",
+               block_size, block_size, N_updates, median, repeats, seconds.front(), seconds.back(),
+               1000.0f * median / N_updates);
     }
-
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
     out.close();
-
-    free(h_dif);
-    cudaFree(d_dif);
-    cudaFree(T_avg);
+    destroy_step_scratch(S);
 }
 
 

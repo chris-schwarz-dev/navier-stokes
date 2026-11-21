@@ -154,7 +154,9 @@ void advect_velocity(const std::vector<Vec2>& u_old, std::vector<Vec2>& u_new, c
     }
 }
 
-void vel_diffusion_implicit(const std::vector<Vec2>& u_old, std::vector<Vec2>& u_new,
+// One Jacobi iteration of backward-Euler diffusion; rhs = u^n stays fixed for the whole solve (same fix as
+// kernels.cu, 2026-11: the centre term used to be the current iterate).
+void vel_diffusion_implicit(const std::vector<Vec2>& u_old, std::vector<Vec2>& u_new, const std::vector<Vec2>& rhs,
                              const std::vector<char>& boundary, float vis, float dt, float dx, int width, int height) {
     float a = dt * vis / (dx * dx);
     float denom = 1.0f + 4.0f * a;
@@ -166,7 +168,7 @@ void vel_diffusion_implicit(const std::vector<Vec2>& u_old, std::vector<Vec2>& u
                 u_new[idx] = u_old[idx];
                 continue;
             }
-            Vec2 c = u_old[idx], up = u_old[idx + width], down = u_old[idx - width];
+            Vec2 c = rhs[idx], up = u_old[idx + width], down = u_old[idx - width];
             Vec2 left = u_old[idx - 1], right = u_old[idx + 1];
             u_new[idx].x = (c.x + a * (left.x + right.x + up.x + down.x)) / denom;
             u_new[idx].y = (c.y + a * (left.y + right.y + up.y + down.y)) / denom;
@@ -279,7 +281,7 @@ float sample_skalar_bilinear(const std::vector<float>& f, float xt, float yt, in
     return (1 - sx) * (1 - sy) * Q11 + sx * (1 - sy) * Q21 + (1 - sx) * sy * Q12 + sx * sy * Q22;
 }
 
-void skalar_diffusion_implicit(const std::vector<float>& old_f, std::vector<float>& new_f,
+void skalar_diffusion_implicit(const std::vector<float>& old_f, std::vector<float>& new_f, const std::vector<float>& rhs,
                                 const std::vector<char>& boundary, float alpha, int width, int height) {
     #pragma omp parallel for
     for (int y = 1; y < height - 1; y++) {
@@ -294,7 +296,7 @@ void skalar_diffusion_implicit(const std::vector<float>& old_f, std::vector<floa
             float down = boundary[idx - width] ? center : old_f[idx - width];  // y-1
             float left = boundary[idx - 1] ? center : old_f[idx - 1];
             float right = boundary[idx + 1] ? center : old_f[idx + 1];
-            new_f[idx] = (center + alpha * (left + right + up + down)) / (1.0f + 4.0f * alpha);
+            new_f[idx] = (rhs[idx] + alpha * (left + right + up + down)) / (1.0f + 4.0f * alpha);
         }
     }
 }
@@ -365,8 +367,9 @@ void simulation_step(std::vector<float>& dye, std::vector<float>& dye2, std::vec
 
     float a = vis * dt / (dx * dx);
     (void)a;  // only used inside vel_diffusion_implicit, kept here to mirror kernels.cu's own local naming
+    const std::vector<Vec2> u_rhs = u;   // u^n: fixed right-hand side of the implicit solve
     for (int i = 0; i < N; i++) {
-        vel_diffusion_implicit(u, u2, boundary, vis, dt, dx, width, height);
+        vel_diffusion_implicit(u, u2, u_rhs, boundary, vis, dt, dx, width, height);
         update_vector_boundary(u2, boundary, width, height);
         std::swap(u, u2);
 
@@ -386,8 +389,9 @@ void simulation_step(std::vector<float>& dye, std::vector<float>& dye2, std::vec
     update_vector_boundary(u, boundary, width, height);
 
     float alpha = vis * dt / (dx * dx);
+    const std::vector<float> dye_rhs = dye;   // dye^n
     for (int i = 0; i < N; i++) {
-        skalar_diffusion_implicit(dye, dye2, boundary, alpha, width, height);
+        skalar_diffusion_implicit(dye, dye2, dye_rhs, boundary, alpha, width, height);
         std::swap(dye, dye2);
 
         bool is_last = (i == N - 1);
@@ -408,7 +412,7 @@ int main(int argc, char** argv) {
     if (argc > 3) height = std::atoi(argv[3]);
     else if (argc > 2) height = width;
 
-    float vis = 5.0f, dt = 0.1f, dx = 1.0f;
+    float vis = 15.0f, dt = 0.1f, dx = 1.0f;   // same default as src/simulation.cu
     float vmax = 0.9f * dx / dt;
     int N = 20;
     float R = 0.1f * width;

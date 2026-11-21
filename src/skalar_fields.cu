@@ -1,3 +1,5 @@
+#include "skalar_fields.cuh"
+
 __global__ void init_skalar_field(float* data, size_t pitch, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
@@ -107,7 +109,7 @@ void init_tum_logo_skalar_field(float* data, size_t pitch, int width, int height
     // source file's own location under src/.
     FILE* file = fopen("data/tum_logo_array.txt", "r");
     if (!file) {
-        perror("Datei konnte nicht geöffnet werden");
+        perror("Could not open file");
         return;
     }
     float* h_data = (float*)malloc(width * height * sizeof(float));

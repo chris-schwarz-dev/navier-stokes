@@ -13,6 +13,8 @@
 //
 // Only compiled in when built with -DLIVE_VIEW (see README).
 
+#include "renderer.cuh"
+
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include <cuda_gl_interop.h>
@@ -404,8 +406,8 @@ int live_view_take_scene_delta() {
 // defaults suit the ~100-unit dye scenes set up in simulation_types.cu,
 // the caller passes different ones for the temperature view since it
 // runs on a different scale (see main()'s render call).
-void render_dye_field(const float* d_dye, size_t pitch_skalar, int width, int height, int step, const char* status = "",
-                       float max_value = 100.0f, float gamma = 0.5f) {
+void render_dye_field(const float* d_dye, size_t pitch_skalar, int width, int height, int step, const char* status,
+                       float max_value, float gamma) {
     // Bound up front: needed as the glTexSubImage2D target in the
     // fallback branch below, and Dear ImGui's own draw calls (in
     // between frames) rebind whatever texture they need to unit 0, so

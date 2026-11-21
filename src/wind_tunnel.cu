@@ -18,17 +18,12 @@
 // Coordinates: row 0 is the TOP of the window (see renderer.cu), so "up" on
 // screen is -y.
 
-struct TunnelParams {
-    float aoa_deg = 8.0f;          // airfoil angle of attack, nose up
-    float vort_eps = 0.25f;        // vorticity confinement strength, 0 = off
-    float perturbation = 0.02f;    // inlet transverse wobble, fraction of U
-    int streaks = 16;              // smoke streaks across the inlet
-};
+#include "wind_tunnel.cuh"
+#include "vector_fields.cuh"
+#include "skalar_fields.cuh"
+#include "boundary.cuh"
 
 TunnelParams g_tunnel;
-
-const int TUNNEL_WIDTH = 1536;
-const int TUNNEL_HEIGHT = 512;
 
 bool is_tunnel_scene(int scene_id) {
     return scene_id == 8 || scene_id == 9 || scene_id == 10;

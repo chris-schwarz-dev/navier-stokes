@@ -1,22 +1,9 @@
-// Top and bottom rows are solid walls, like the sides of a tube. Left
-// and right are left open on purpose, so a scene's initial or applied
-// velocity field can actually flow through the domain instead of being
-// zeroed the moment it reaches the edge (update_vector_boundary clamps
-// velocity to zero on every cell this marks as boundary). Advection and
-// force kernels already clamp their indices into range on their own, so
-// leaving these two edges open does not read or write out of bounds.
-// Sets a fluid cell's value in a scalar field (temperature or dye) if
-// it directly touches a solid cell in the given boundary mask, an
-// obstacle-shaped heat halo. This is needed because temperature is
-// never diffused anywhere in this solver (only dye is): heating the
-// obstacle's own cells would do nothing to the fluid around it, since
-// buoyancy is computed per cell from that same cell's own temperature.
-// Marking the thin ring of fluid touching the obstacle instead gives a
-// fixed heat source that keeps driving buoyancy every step, the same
-// way the inlet lines scenes keep a fixed dye source at their column.
-//
-// Pass a boundary mask that holds only the obstacle you want to heat,
-// not the tube walls, or the whole top/bottom wall would be heated too.
+#include "boundary.cuh"
+
+// Sets a scalar field (temperature or dye) to `value` on fluid cells that directly touch a solid cell of the given
+// mask: an obstacle-shaped heat halo. Heating the obstacle's own cells would do nothing (diffusion treats solids
+// as insulating). simulation_update_step re-applies it after every temperature-diffusion iteration, so it acts as
+// a fixed-temperature source. Pass a mask that holds only the obstacle to heat, not the tube walls.
 __global__ void add_boundary_adjacent_heat(float* data, const char* boundary, float value, size_t pitch, size_t pitch_boundary, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
@@ -34,6 +21,10 @@ __global__ void add_boundary_adjacent_heat(float* data, const char* boundary, fl
     }
 }
 
+// Top and bottom rows are solid walls (like a tube); left and right stay open so a scene's velocity field can
+// flow through the domain instead of being zeroed at the edge (update_vector_boundary zeroes the velocity of
+// solid cells). Advection and force kernels clamp their indices, so the open edges read and write nothing
+// out of bounds.
 __global__ void init_boundary(char* data, size_t pitch, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;

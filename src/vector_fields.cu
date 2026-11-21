@@ -1,3 +1,7 @@
+#include "vector_fields.cuh"
+
+#include <curand_kernel.h>
+
 __global__ void init_vector_field(float2* data, size_t pitch, int width, int height) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
@@ -171,14 +175,14 @@ __global__ void update_object_vec_boundary(float2* data, char* boundary, size_t 
 }
 
 
-__global__ void update_vector_boundary(float2* data, char* boundary, size_t pitch_vector, size_t pitch_boundary,int width, int height) {
+__global__ void update_vector_boundary(float2* data, char* boundary, size_t pitch_vector, size_t pitch_boundary,int width, int height, float lid_u) {
     int x = threadIdx.x + blockIdx.x * blockDim.x;
     int y = threadIdx.y + blockIdx.y * blockDim.y;
     if (x < width && y < height) {
         const char* row_b = (char*)((char*)boundary + y * pitch_boundary);
         if (row_b[x]!=0){
             float2* row_data = (float2*)((char*)data + y * pitch_vector);
-            row_data[x]=make_float2(0.0f, 0.0f);
+            row_data[x]=make_float2(y == height - 1 ? lid_u : 0.0f, 0.0f);
         }
     }
 }

@@ -32,7 +32,7 @@ Compare against the GPU build at a matching update count and grid
 size, for example:
 
 ```
-nvcc -O2 -o /tmp/gpu_sim ../src/simulation.cu   # non-LIVE_VIEW path, block size from src/simulation.cu's own default
+make -C .. simulation && (cd .. && ./simulation 300 16)   # headless benchmark, 300 steps, 16x16 blocks
 ```
 
 (the GPU's own `Benchamark()` sweeps several block sizes and defaults
@@ -45,9 +45,13 @@ for a faster, single-block-size run instead).
 Both binaries produce identical results at any thread count (the
 algorithm is deterministic: Red-Black Gauss-Seidel and Jacobi are both
 race-free by construction, see the source comments). Cross-checked
-against the GPU version at 256x256/500 steps: dye field sum matched to
-about 9 significant figures. A small (~7e-4 relative) difference
-remains against the *current* GPU build specifically, because GPU
+against the GPU build from before texture advection at 256x256/500 steps:
+dye field sum matched to about 9 significant figures (a sum is a weak
+check; the physics tests in `../tests/` are the independent one). A small
+(~7e-4 relative) difference remains against later GPU builds, because GPU
 texture-hardware advection (`PERFORMANCE_IDEAS.md` item 8) uses
 quantized interpolation weights that this plain-float32 CPU port
 doesn't; expected and documented, not a bug.
+
+Since November 2026 the CPU port and the GPU solver both use the fixed backward-Euler diffusion
+(constant right-hand side u^n, see src/kernels.cu) and the same default viscosity (15).

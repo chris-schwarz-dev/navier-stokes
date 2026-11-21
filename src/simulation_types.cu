@@ -1,3 +1,8 @@
+#include "simulation_types.cuh"
+#include "skalar_fields.cuh"
+#include "vector_fields.cuh"
+#include "boundary.cuh"
+
 
 
 

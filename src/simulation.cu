@@ -1,68 +1,40 @@
-
-#include <iostream>
-#include <fstream>
-#include <cmath>
-#include <sstream>
-#include <math.h>
-#include <filesystem> 
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdexcept>
-#include <string.h>
-#include <dirent.h>
-#include <unistd.h>
-#include <sys/stat.h>
-#include <curand_kernel.h>
-
-
-
-
-
-
-
-
-#include "skalar_fields.cu"
-#include "boundary.cu"
-#include "vector_fields.cu"
-#include "kernels.cu"
-
-#include "simulation_types.cu"
-#include "wind_tunnel.cu"
-#include "scene_registry.cu"
-
-
-#include "helpers.cu"
+// simulation.cu - entry point: the live viewer (-DLIVE_VIEW) or the headless block-size benchmark.
+#include "common.cuh"
+#include "fields.cuh"
+#include "kernels.cuh"
+#include "scene_registry.cuh"
+#include "simulation_types.cuh"
+#include "wind_tunnel.cuh"
+#include "helpers.cuh"
 
 #ifdef LIVE_VIEW
-#include "renderer.cu"
+#include "renderer.cuh"
 #include "imgui_overlay.h"
 #endif
 
 
-int main(){
-    int width=1024;
-    int height=1024;
-    float scale=0.25f;
+int main(int argc, char** argv){
+    // Every GPU buffer, its pitch and the launch shape live in one struct (fields.cuh). width/height/grid/block
+    // are aliases into it, so a resize (resize_simulation) updates what the rest of main() sees.
+    Fields F;
+    create_fields(F, 1024, 1024, 0.25f);
+    int& width = F.width;
+    int& height = F.height;
+    dim3& grid = F.grid;
+    dim3& block = F.block;
 
     int timesteps=5000;
     int save_interval=10;
 
-    // 16x16, not the hardware-max 32x32: PERFORMANCE_IDEAS.md item 10
-    // measured 16x16 as consistently ~25% faster than 32x32 for this
-    // project's final (fused, tiled, texture-advected) kernels, at this
-    // 1024x1024 default grid.
-    dim3 block(16, 16);
-    dim3 grid((width + block.x - 1) / block.x,  (height + block.y - 1) / block.y);
 
 
-    size_t pitch_skalar;
-    size_t pitch_vector;
-    size_t pitch_logo;
-    size_t pitch_boundary;
     
     
-    float vis=5.0f;//0.1f;//0.5f;//0.001; for turbulence? 
+    // Kinematic viscosity in grid units. 15 since the diffusion fix (2026-11): the old diffusion loop
+    // diffused about 3x more than its nominal viscosity at these settings, so the old default of 5 behaved
+    // like 15 (measured: the fixed solver at 15 reproduces the old scene-1 velocity field, rms difference
+    // 0.02 vs 0.40 at 5). Same look, and the number now means what it says.
+    float vis=15.0f;
     float dt=0.1f;
     float dx=1;
     float vmax= 0.9*dx/dt;
@@ -75,17 +47,10 @@ int main(){
     int Ly=0.5*height;
     //dt
 
-    // Allocated once and reused for every simulation_update_step call
-    // below (once per frame in the live viewer), instead of letting
-    // that function cudaMalloc/cudaFree them on every single step (see
-    // PERFORMANCE_IDEAS.md, item 1).
-    float* T_avg;
-    cudaMalloc(&T_avg, sizeof(float));
-    int* d_dif;
-    cudaMalloc(&d_dif, sizeof(int));
-    int* h_dif = (int*)malloc(sizeof(int));
+    // Small device buffers every step reuses (allocated once, not per step: PERFORMANCE_IDEAS.md item 1).
+    StepScratch S;
+    create_step_scratch(S);
 
-    //float stabilität = vis*dt/(dx*dx)<0.25?;
 
 
     float* h_output= new float[width * height];
@@ -95,23 +60,11 @@ int main(){
     vec.y=0.0f;
     float RE=height*vec.x/vis;
 
-    #include "fields.cu"
 
     
 
-    //init_sphere_force_sim(dye_field, dye_field_2, f_field, 100.0f,  R, pitch_skalar, pitch_vector, width, height, grid, block);
-    //init_large_sphere_force_sim(dye_field, dye_field_2, f_field, 100.0f,  R, pitch_skalar, pitch_vector, width, height, grid, block);
-    //init_lines_in_tube_flow_sim(dye_field, dye_field_2, 5, u_field, u_field_2, vec, pitch_skalar, pitch_vector, width, height, grid, block);
-    //init_sphere_in_tube_flow_sim(dye_field, dye_field_2, u_field, u_field_2, vec, R, pitch_skalar, pitch_vector, width, height, grid, block);
-    //init_tum_logo_diffusion_sim(dye_field, dye_field_2, logo, scale, pitch_skalar, pitch_vector, pitch_logo, width, height, grid, block);
-    //vis=1;
-    //init_tum_logo_force_sim(dye_field, dye_field_2, f_field, 2.0f, R,  logo, scale, pitch_skalar,pitch_vector, pitch_logo, width, height, grid, block);
-    init_lines_around_sphere_in_tube_flow_sim(dye_field, dye_field_2, lines, u_field, u_field_2, vec, boundary, R, -0.2*width, 0, pitch_skalar, pitch_vector,pitch_boundary, width, height, grid, block);
-    //init_enpass_sim(dye_field, dye_field_2, lines, u_field, u_field_2, vec, boundary, pitch_skalar, pitch_vector, pitch_boundary, Lx, Ly, width, height, grid, block);
+    init_lines_around_sphere_in_tube_flow_sim(F.dye, F.dye2, lines, F.u, F.u2, vec, F.boundary, R, -0.2*width, 0, F.pitch_skalar, F.pitch_vector,F.pitch_boundary, width, height, grid, block);
     
-    //init_heat_souce_top_bot_sphere_dye(dye_field, dye_field_2, temp_field, R, pitch_skalar, width, height, grid, block);
-    //init_tum_logo_object_sim(dye_field, dye_field_2, lines, u_field, u_field_2, vec, boundary, logo, scale, pitch_skalar,  pitch_vector,  pitch_boundary,  pitch_logo, width,  height, grid,  block);
-    //init_tum_logo_heat_source(dye_field, dye_field_2, u_field, u_field_2, make_float2(0.0f, 1.0f), boundary, logo, scale, pitch_skalar, pitch_vector, pitch_boundary, pitch_logo, width, height, grid, block);
     
 
     
@@ -141,7 +94,7 @@ int main(){
     // overhead, so looping it per row multiplies that overhead by
     // height for no benefit, cudaMemcpy2D already knows how to walk a
     // pitched source with one call.
-    cudaMemcpy2D(h_output_boundary, width * sizeof(char), boundary, pitch_boundary,
+    cudaMemcpy2D(h_output_boundary, width * sizeof(char), F.boundary, F.pitch_boundary,
                  width * sizeof(char), height, cudaMemcpyDeviceToHost);
     write_boundary_to_file(h_output_boundary, dt, width, height);
 
@@ -174,17 +127,11 @@ int main(){
     // buffers, and refreshes the boundary overlay to match. Shared by
     // the scene-switch/reset path and the post-resize path below.
     auto reload_current_scene = [&]() {
-        SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
-                          f_field, buoyancy_field, gradient_field,
-                          pressure_field, pressure_field_2, div_field, temp_field,
-                          temp_field_2, heat_source_boundary, heat_source_value,
-                          boundary, logo, scale,
-                          pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
-                          width, height, grid, block};
+        SceneContext& ctx = F;
         load_scene(ctx, current_scene, lines, R, vec);
         step = 0;
 
-        cudaMemcpy2D(h_output_boundary, width * sizeof(char), boundary, pitch_boundary,
+        cudaMemcpy2D(h_output_boundary, width * sizeof(char), F.boundary, F.pitch_boundary,
                      width * sizeof(char), height, cudaMemcpyDeviceToHost);
         update_boundary_overlay(h_output_boundary, width, height);
     };
@@ -192,13 +139,7 @@ int main(){
     // Reallocates every field at new_w x new_h and resizes the window. The
     // caller reloads a scene afterwards (every buffer comes back empty).
     auto resize_all = [&](int new_w, int new_h) {
-        SceneContext ctx{dye_field, dye_field_2, u_field, u_field_2,
-                          f_field, buoyancy_field, gradient_field,
-                          pressure_field, pressure_field_2, div_field, temp_field,
-                          temp_field_2, heat_source_boundary, heat_source_value,
-                          boundary, logo, scale,
-                          pitch_skalar, pitch_vector, pitch_boundary, pitch_logo,
-                          width, height, grid, block};
+        SceneContext& ctx = F;
         resize_simulation(ctx, new_w, new_h);
         delete[] h_output_boundary;
         h_output_boundary = new char[width * height];
@@ -245,27 +186,13 @@ int main(){
 
         if (!live_view_paused()) {
             if (is_tunnel_scene(current_scene)) {
-                wind_tunnel_pre_step(u_field, dye_field, div_field, boundary, vec.x, dt, step,
-                                     pitch_vector, pitch_skalar, pitch_boundary,
+                wind_tunnel_pre_step(F.u, F.dye, F.div_field, F.boundary, vec.x, dt, step,
+                                     F.pitch_vector, F.pitch_skalar, F.pitch_boundary,
                                      width, height, grid, block);
             }
-            float active_bouyancy = live_view_buoyancy_enabled() ? bouyancy : 0.0f;
-            simulation_update_step(dye_field, dye_field_2,
-                                u_field, u_field_2,
-                                boundary,
-                                pressure_field, pressure_field_2,
-                                temp_field, temp_field_2, heat_source_boundary, heat_source_value,
-                                f_field, buoyancy_field, gradient_field,
-                                div_field,
-                                vis, active_bouyancy, vmax, dt, dx, N, epsilon,
-                                pitch_skalar, pitch_vector, pitch_boundary,
-                                width, height,
-                                grid, block,
-                                T_avg, d_dif, h_dif);
-            // dye_field/dye_field_2 (and u_field/u_field_2, pressure_field/
-            // pressure_field_2) are passed by reference above, so
-            // simulation_update_step already left them pointing at the
-            // correct, current buffer. No manual swap needed here.
+            // vmax follows the current dt (the dt slider used to leave the limiter at its startup value).
+            StepParams P{vis, live_view_buoyancy_enabled() ? bouyancy : 0.0f, 0.9f * dx / dt, dt, dx, N, epsilon};
+            simulation_update_step(F, P, grid, block, S);   // swaps F's ping-pong buffers itself
             step++;
         }
 
@@ -276,17 +203,13 @@ int main(){
                  live_view_buoyancy_enabled() ? "" : ", buoyancy off",
                  live_view_show_temperature() ? ", temperature view" : "");
         if (live_view_show_temperature()) {
-            // Temperature runs on a different scale than dye (up to
-            // heat_source_value at an active heat source, 0 with no
-            // heat source in the scene at all), so it needs its own
-            // max_value instead of dye's default ~100; floored at 1 so
-            // a scene with no heat source (heat_source_value 0) still
-            // renders as a sane all-zero field instead of a 0/0 in the
-            // colormap shader.
-            render_dye_field(temp_field, pitch_skalar, width, height, step, status,
-                              fmaxf(heat_source_value, 1.0f));
+            // Temperature has its own scale (up to heat_source_value at a source, 0 without one), so it gets its own
+            // max_value instead of dye's ~100; floored at 1 so a scene without a heat source still renders as a valid
+            // all-zero field.
+            render_dye_field(F.temp_field, F.pitch_skalar, width, height, step, status,
+                              fmaxf(F.heat_source_value, 1.0f));
         } else {
-            render_dye_field(dye_field, pitch_skalar, width, height, step, status);
+            render_dye_field(F.dye, F.pitch_skalar, width, height, step, status);
         }
 
         SimControls controls{dt, vis, vec.x, bouyancy, R, N,
@@ -305,68 +228,18 @@ int main(){
     shutdown_imgui_overlay();
     shutdown_live_view();
 #else
-    /*
-
-
-    cudaEventCreate(&start);
-	cudaEventCreate(&stop);
-	cudaEventRecord(start);
-	
-
-    for (int i=0; i< timesteps; i++){
-        if (i%save_interval==0){
-            for (int j = 0; j < height; j++) {
-                    cudaMemcpy(&h_output_skalar[j * width], (char*)dye_field + j * pitch_skalar, width * sizeof(float), cudaMemcpyDeviceToHost);
-                    //cudaMemcpy(&h_output_vector[j * width], (char*)u_field + j * pitch_vector, width * sizeof(float2), cudaMemcpyDeviceToHost);
-                    //cudaMemcpy(&h_output_boundary[j * width], (char*)((char*)boundary + j * pitch_boundary), width * sizeof(char), cudaMemcpyDeviceToHost);
-                }
-            write_to_file(h_output_skalar, i, dt, width, height);
-            //write_boundary_to_file(h_output_boundary, i, dt, width, height);
-            //write_vector_x_to_file(h_output_vector, i, dt, width, height);
-            //write_vector_y_to_file(h_output_vector, i, dt, width, height);
-            save_gpu_pitched_array_to_file(dye_field, i, dt, pitch_skalar,  width, height);
-            std::cout << "Saved step " << i << " to file.\n";
-        }
-
-        simulation_update_step(dye_field, dye_field_2, 
-                            u_field, u_field_2, 
-                            boundary, 
-                            pressure_field, pressure_field_2,
-                            temp_field, temp_field_2, heat_source_boundary, heat_source_value,
-                            f_field, buoyancy_field, gradient_field,
-                            div_field, 
-                            vis, bouyancy, vmax, dt, dx, N, epsilon,
-                            pitch_skalar, pitch_vector, pitch_boundary,
-                            width, height,
-                            grid, block,
-                            T_avg, d_dif, h_dif);
-        std::swap(dye_field, dye_field_2);
-
+    // Headless: the block-size benchmark on scene 1 (the sphere in tube flow every version since v0 runs).
+    // benchmark_versions.sh patches the two lines below (grids[] and the first three arguments) in old refs.
+    // Optional: ./simulation <steps> <block sizes...>, e.g. ./simulation 500 8 16 32
+    int grids[] = {1, 2, 4, 8, 16, 32};
+    StepParams P{vis, bouyancy, vmax, dt, dx, N, epsilon};
+    if (argc > 2) {
+        int custom[16], n = 0;
+        for (int i = 2; i < argc && n < 16; i++) custom[n++] = atoi(argv[i]);
+        Benchamark(atoi(argv[1]), custom, n, F, P, 1, lines, R, vec);
+    } else {
+        Benchamark(5000, grids, 6, F, P, 1, lines, R, vec);
     }
-    
-    cudaEventRecord(stop);
-	cudaEventSynchronize(stop);
-	cudaEventElapsedTime(&milliseconds, start, stop);
-
-	std::cout << "Execution Time: " << milliseconds / 1000.0 << " seconds" << std::endl;
-
-	cudaEventDestroy(start);
-	cudaEventDestroy(stop);
-    */
-   int grids[] = {1, 2, 4, 8, 16, 32};
-    //int* grids = {1, 2, 4, 8, 16, 32};
-
-    Benchamark(5000, grids, 6,
-                dye_field, dye_field_2, 
-                u_field, u_field_2, 
-                boundary, 
-                pressure_field, pressure_field_2,
-                temp_field, temp_field_2, heat_source_boundary, heat_source_value,
-                f_field, buoyancy_field, gradient_field,
-                div_field, 
-                vis, bouyancy, vmax, dt, dx, N, epsilon,
-                pitch_skalar, pitch_vector, pitch_boundary,
-                width, height);
 #endif
 
 
@@ -374,29 +247,9 @@ int main(){
 
 
 
-    free(h_dif);
-    cudaFree(d_dif);
-    cudaFree(T_avg);
+    destroy_step_scratch(S);
 
-    cudaFree(logo);
-    cudaFree(dye_field);
-    cudaFree(dye_field_2);
-    cudaFree(pressure_field);
-    cudaFree(pressure_field_2);
-    cudaFree(div_field);
-    // temp_field itself was never freed here even before temp_field_2
-    // and heat_source_boundary existed, a pre-existing leak; freeing
-    // all three together now.
-    cudaFree(temp_field);
-    cudaFree(temp_field_2);
-    cudaFree(heat_source_boundary);
-    cudaFree(boundary);
-
-
-    cudaFree(u_field);
-    cudaFree(u_field_2);
-    cudaFree(f_field);
-    cudaFree(gradient_field);
+    destroy_fields(F);
 
 
 

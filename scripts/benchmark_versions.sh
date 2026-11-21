@@ -16,7 +16,7 @@
 # advected a temperature field nothing on this path ever uses, at a
 # real cost later refs removed, see PERFORMANCE_IDEAS.md item 11).
 #
-# Each ref must build with plain `nvcc`; works with both the current
+# Each ref builds with its Makefile if it has one, otherwise with plain `nvcc`; works with both the current
 # src/simulation.cu layout and the flat simulation.cu layout every ref
 # before the project-structure cleanup used (auto-detected).
 # Results land in benchmark_results/<ref>__<original-filename>.dat
@@ -77,7 +77,11 @@ for ref in "$@"; do
     fi
 
     echo "=== $ref: building ==="
-    (cd "$worktree_dir" && nvcc -o simulation "$sim_file")
+    if [ -f "$worktree_dir/Makefile" ]; then
+        (cd "$worktree_dir" && make simulation)   # multi-file layout (one .cu per area)
+    else
+        (cd "$worktree_dir" && nvcc -o simulation "$sim_file")
+    fi
 
     echo "=== $ref: running Benchamark() (this can take a while) ==="
     (cd "$worktree_dir" && ./simulation)
