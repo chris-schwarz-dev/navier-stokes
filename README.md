@@ -411,3 +411,7 @@ smallest block sizes at the default 1024x1024 grid; set
 `BENCH_N_UPDATES`/`BENCH_BLOCK_SIZES` (see the reproduction commands
 above) to override it, patched only into each ref's isolated worktree
 copy before building, never into the actual tagged commit.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Vendored Dear ImGui keeps its own MIT licence; the TUM logo bitmap is not covered (see LICENSE).
