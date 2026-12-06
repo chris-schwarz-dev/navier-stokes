@@ -9,6 +9,11 @@ supported as obstacles.
 
 ![Temperature view of scene 7: the TUM logo acts as a heat source and drives a buoyant plume that rolls up into vortices (captured from the live viewer, 3x speed)](assets/heat_plume.gif)
 
+> **About the TUM logo:** this is a personal hobby project by a student of the Technical University of Munich
+> (TUM). It is not an official TUM project and is not affiliated with, sponsored or endorsed by TUM. The TUM logo
+> is a trademark of TUM; it is used here only as an obstacle and heat-source shape in scenes 6 and 7, and it is
+> not covered by this repository's licence (see [LICENSE](LICENSE)).
+
 ## Authorship (human vs. LLM)
 
 I wrote the first version by hand, including all of the computational logic, and it was fully
